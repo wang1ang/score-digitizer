@@ -1,0 +1,394 @@
+"""Step 2: flat page -> vector paths (path.json). Symbols are traced; staff lines, bar lines, stems and beams are redrawn straight."""
+import cv2,numpy as np,json,time
+from multiprocessing import get_context
+from page import PAGE,work
+from scipy.ndimage import gaussian_filter1d
+S=.2
+def trace(a):
+    y0,c=a
+    import potrace
+    p=lambda q:f'{q.x*S:.2f} {(q.y+y0)*S:.2f}'
+    d=[]
+    for cu in potrace.Bitmap(~c.astype(bool)).trace(turdsize=40,alphamax=1.0,opttolerance=.4):
+        d.append('M'+p(cu.start_point))
+        for g in cu.segments:
+            d.append(f'L{p(g.c)}L{p(g.end_point)}' if g.is_corner else f'C{p(g.c1)} {p(g.c2)} {p(g.end_point)}')
+        d.append('Z')
+    return ''.join(d)
+def trace_all(c):
+    """trace a whole page in bands, cut only on blank rows"""
+    blank=np.flatnonzero(c.sum(1)==0); cuts=[0]
+    for want in np.linspace(0,len(c),9)[1:-1]:
+        q=int(blank[abs(blank-want).argmin()])
+        if q>cuts[-1]: cuts.append(q)
+    with get_context('fork').Pool(4) as p: return ''.join(p.map(trace,[(a,c[a:e]) for a,e in zip(cuts,cuts[1:]+[len(c)])],chunksize=1))
+if __name__=='__main__':
+    t=time.time(); PV=PAGE['vectorize']
+    f=cv2.imread(work('flat.png'),0); geo=json.load(open(work('geo.json'))); V=geo['V'];R=geo['R']; k=8977/1600
+    BENT='spine' in PAGE['dewarp']                      # the right edge is lost in the spine: dark and stretched, its last bar line is drawn, not found
+    if BENT: f=cv2.copyMakeBorder(f,0,0,0,int(42*k),cv2.BORDER_CONSTANT,value=235)
+    yy=lambda v:(v-geo['v0'])*R; NS=len(V)//11
+    H,Wf=f.shape; xL=int(round((0-geo['u0'])*R)); xR=int(1042*k) if BENT else int(round((geo['W']-geo['u0'])*R))+3
+    XE=[xR if e is None else int(round((e-geo['u0'])*R))+3 for e in geo.get('ends') or [None]*NS]      # right end of each system
+    E=lambda v,q=None:int(v*k) if BENT else (xR if q is None else XE[q])-10              # right limit of what can be read
+    # second pass: measure leftover bend of each staff / tab and shift columns
+    g=255-cv2.blur(f,(41,3)).astype(np.float32)
+    dy=[];an=[]
+    for q in range(NS):
+        cols=np.arange(int(40*k),E(1012,q),20)
+        for lo,n in ((0,5),(5,6)):
+            ys=[yy(v) for v in V[q*11+lo:q*11+lo+n]]; o=np.arange(-24,25)
+            sc=np.array([sum(g[(np.array(y+o)).astype(int)][:,cols] for y in ys)])[0]  # offsets x cols
+            sc=gaussian_filter1d(sc,2,axis=1); r=o[sc.argmax(0)].astype(float)
+            r=cv2.medianBlur(r.astype(np.float32).reshape(1,-1),5).ravel(); r=gaussian_filter1d(r,3)
+            dy.append(np.interp(np.arange(Wf),cols,r)); an.append((ys[0]+ys[-1])/2)
+            print(q,lo,'bend px',r.min().round(1),r.max().round(1))
+    dy=np.array(dy); an=np.array(an); Y=np.arange(H)
+    # piecewise: constant inside each staff, linear between
+    A=[];B=[]
+    for i in range(2*NS):
+        n=5 if i%2==0 else 6; h=(28*4 if n==5 else 35*5)*R/2
+        A+= [an[i]-h-40,an[i]+h+40]; B+=[dy[i],dy[i]]
+    A=[an[0]-1100]+A; B=[dy[0]*0]+B
+    A=np.array(A);B=np.array(B); idx=np.clip(np.searchsorted(A,Y)-1,0,len(A)-2); w=np.clip((Y-A[idx])/(A[idx+1]-A[idx]),0,1)[:,None]
+    sh=B[idx]*(1-w)+B[idx+1]*w
+    f=cv2.remap(f,np.tile(np.arange(Wf,dtype=np.float32),(H,1)),(Y[:,None]+sh).astype(np.float32),cv2.INTER_CUBIC)
+    def runs(ink,y,x,rad,mt=10):
+        """thin run (a line, not a symbol) nearest y in column x"""
+        c=ink[y-rad-12:y+rad+13,x]; e=np.flatnonzero(np.diff(np.concatenate([[0],c,[0]]).astype(np.int8)))
+        best=None
+        for a,b_ in zip(e[::2],e[1::2]):
+            m=(a+b_-1)/2-rad-12
+            if b_-a<=mt and abs(m)<=rad and (best is None or abs(m)<abs(best[0])): best=(m,y-rad-12+a,y-rad-12+b_)
+        return best
+    PALE=xR-450 if 'edge_level' in PV else 10**9; EDGE=xR-170 if not BENT and 'bend' in PAGE['dewarp'] else 10**9      # beyond this only lines are left; stretched next to the spine, they are thicker
+    LY=[[int(round(yy(v))) for v in V[q*11:q*11+11]] for q in range(NS)]
+    ramp=np.interp(np.arange(f.shape[1]),[985*k,1000*k],[150,163])[None,:] if BENT else np.interp(np.arange(f.shape[1]),[xR-450,xR-250],[150,PV['edge_level']])[None,:].astype(np.float32) if 'edge_level' in PV else 150      # squeezed next to the spine, thin lines come out pale
+    thr=lambda f:(cv2.GaussianBlur(f,(0,0),2.2)<ramp).astype(np.uint8)
+    Wf=f.shape[1]
+    for it in range(2):
+        i0=thr(f); ay=[];ad=[]; worst=0
+        for q in range(NS):
+            cs=np.arange(xL+10,E(1010,q),6)
+            for y in LY[q]:
+                m=[(x,b_[0]) for x in cs for b_ in [runs(i0,y,x,16,17 if x>EDGE else 14 if x>PALE else 10)] if b_]
+                mx=np.array([a for a,_ in m]); md=np.array([b_ for _,b_ in m],np.float32)
+                z=cv2.medianBlur(np.interp(cs,mx,md).astype(np.float32).reshape(1,-1),5).ravel(); z=gaussian_filter1d(z,5)
+                worst=max(worst,np.abs(z).max()); ay.append(y); ad.append(np.interp(np.arange(Wf),cs,z))
+        print('pass',it,'largest line deviation px',round(float(worst),1),'(line gap 56)')
+        ad=np.array(ad); i=np.clip(np.searchsorted(ay,Y)-1,0,len(ay)-2); ay=np.array(ay)
+        w=np.clip((Y-ay[i])/(ay[i+1]-ay[i]),0,1)[:,None]; sh=ad[i]*(1-w)+ad[i+1]*w
+        sh[:int(ay[0]-600)]=0
+        f=cv2.remap(f,np.tile(np.arange(Wf,dtype=np.float32),(H,1)),(Y[:,None]+sh).astype(np.float32),cv2.INTER_CUBIC)
+    if PV.get('upright'):                                # stems and bar lines lean on a bowed page: measure the lean along each system and shear it away
+        i0=thr(f); ym=[(L[0]+L[10])/2 for L in LY]; sl=[]
+        for q,L in enumerate(LY):
+            r0=max(0,L[0]-400); z=i0[r0:L[10]+30]; wide=cv2.morphologyEx(z,cv2.MORPH_OPEN,np.ones((1,18),np.uint8)); thin=cv2.morphologyEx(z&~wide&1,cv2.MORPH_CLOSE,np.ones((25,1),np.uint8))
+            n_,l_,s_,_=cv2.connectedComponentsWithStats(cv2.morphologyEx(cv2.dilate(thin,np.ones((1,5),np.uint8)),cv2.MORPH_OPEN,np.ones((48,1),np.uint8))); P=[]
+            for i in range(1,n_):
+                x,y,w,h,_a=s_[i]
+                if h<110 or not xL-20<x<xR+20: continue
+                m=l_[y:y+h,x:x+w]==i; ys=np.flatnonzero(m.any(1)); xs=np.array([np.flatnonzero(m[j]).mean() for j in ys]); g_=np.polyfit(ys,xs,1)
+                if np.percentile(abs(xs-np.polyval(g_,ys)),80)<2 and abs(g_[0])<.07: P.append((x+w/2,g_[0],h))
+            P=np.array(P); near=lambda x,r:P[np.argsort(abs(P[:,0]-x))[:r]]
+            P=np.array([p for p in P if abs(p[1]-np.median(near(p[0],7)[:,1]))<.012]); X_=np.arange(Wf); W_=np.exp(-((X_[:,None]-P[:,0])/(45*k))**2/2)*P[:,2]+1e-12
+            sl.append((W_*P[:,1]).sum(1)/W_.sum(1)); print('system',q+1,'lean',sl[-1][xL:xR].min().round(3),sl[-1][xL:xR].max().round(3))
+        A=[];B=[]                                        # inside a system a straight shear, between systems from one to the next
+        for q,L in enumerate(LY):
+            for y in (L[0]-300,L[10]+60): A.append(y); B.append(sl[q]*(y-ym[q]))
+        A=np.array(A,float);B=np.array(B); i=np.clip(np.searchsorted(A,Y)-1,0,len(A)-2); w=np.clip((Y-A[i])/(A[i+1]-A[i]),0,1)[:,None]
+        f=cv2.remap(f,(np.arange(Wf)[None,:]+B[i]*(1-w)+B[i+1]*w).astype(np.float32),np.tile(Y[:,None].astype(np.float32),(1,Wf)),cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
+    b=cv2.GaussianBlur(f,(0,0),2.2)
+    x0,y0,x1,y1=[int(v*k) for v in PV['crop']]
+    ink=(b<ramp).astype(np.uint8)
+    ink[:,:x0]=0;ink[:y0]=0;ink[y1:]=0;ink[:,x1:]=0
+    for a_,b_,c_,d_ in PV.get('erase',[]): ink[int(b_*k):int(yy(V[0]-70)) if d_ is None else int(d_*k),int(a_*k):int(c_*k)]=0      # null: down to the first system
+    for a_,b_,c_,d_,e_ in PV.get('copy',[]): a_,b_,c_,d_,e_=[int(v*k) for v in (a_,b_,c_,d_,e_)]; ink[e_:e_+d_-b_,a_:c_]=ink[b_:d_,a_:c_]      # a sign spoilt by shadow: the same one from another row, put at height e
+    RULED=[[int(v*k) for v in q] for q in PV.get('lines',[])]      # thin lines outside the staves (repeat brackets), level or upright: redrawn straight
+    for a_,b_,c_,d_ in RULED: ink[min(b_,d_)-16:max(b_,d_)+17,min(a_,c_)-16:max(a_,c_)+17]=0
+    xe=int(1011*k) if BENT else xR+1
+    if BENT: ink[:,xe:]=0
+    BARS=[]; pre=ink.copy()
+    for q in range(NS):
+        xb=XE[q]; ends=LY[q]
+        for y in ends:
+            for x in range(xL+4,min(xe,xb+1)):
+                u=runs(ink,y,x,9,20) if x>EDGE else runs(ink,y,x,5,14) if x>PALE else runs(ink,y,x,3) if x<985*k or not BENT else runs(ink,y,x,9,15)
+                if u: ink[u[1]:u[2],x]=0
+            BARS.append(((xL-2,xb),(y-2,y+3)))
+        for t0_,t1_ in ((ends[0],ends[4]),(ends[5],ends[10])): BARS.append(((xb-6,xb),(t0_-2,t1_+3)))
+        lo=int(yy(V[q*11+10]+18)); hi=int(yy(V[(q+1)*11]-75)) if q<NS-1 else H
+        if BENT: ink[lo:hi,int(1005*k):]=0
+        if EDGE<xR: ink[ends[5]-12:ends[10]+13,xR-40:]=0; z=ink[ends[0]-12:ends[4]+13,xR-14:]; z[cv2.morphologyEx(z,cv2.MORPH_OPEN,np.ones((25,1),np.uint8))>0]=0      # the last bar line is redrawn
+    n,l,s,_=cv2.connectedComponentsWithStats(ink,connectivity=8)
+    lut=np.ones(n,np.uint8); lut[0]=0; lut[s[:,4]<60]=0
+    for i in range(1,n):
+        cy=s[i,1]+s[i,3]/2
+        if BENT and s[i,4]<420 and s[i,3]<16 and s[i,0]>975*k and min(abs(cy-y) for q in LY for y in q)<13: lut[i]=0
+    ink=lut[l]
+    # rejoin tie ends cut by line removal
+    ad_=cv2.morphologyEx(ink,cv2.MORPH_CLOSE,np.ones((1,31),np.uint8))&pre&~ink&1
+    n_,l_,s_,_=cv2.connectedComponentsWithStats(ad_)
+    def tall(x,y):
+        c=ink[:,x]; z=[v for v in range(y-4,y+5) if c[v]]
+        if not z: return 0
+        a=e=z[0]
+        while c[a-1]: a-=1
+        while c[e+1]: e+=1
+        return e-a+1
+    for i in range(1,n_):
+        x,y,w,h,_a=s_[i]; yc=int(y+h/2)
+        if max(tall(x-3,yc),tall(x+w+2,yc))<=18: ink[l_==i]=1 
+    before=ink.copy(); POLY=[]; HW=2.5
+    rect=lambda a,t_,e,u_:POLY.append([(a,t_),(e,t_),(e,u_),(a,u_)])
+    def hrun(row,x,tol):
+        z=np.flatnonzero(row[x-tol:x+tol+1])
+        if not len(z): return None
+        p=x-tol+z[np.abs(z-tol).argmin()]; a=p; e=p
+        while row[a-1]: a-=1
+        while row[e+1]: e+=1
+        return a,e+1
+    for a_,b_,c_,d_ in RULED: rect(min(a_,c_)-HW,min(b_,d_)-HW,max(a_,c_)+HW,max(b_,d_)+HW)
+    nst=nbm=nbar=0; GEOM=[]
+    for q in range(NS):
+        L=LY[q]; r0=max(0,L[0]-PV.get('above',260)); r1=L[10]+30; Z=ink[r0:r1]          # view into ink
+        base=Z.copy()
+        for y in L: base[y-r0-3:y-r0+4,xL:xR]=1
+        ok=np.zeros(Wf,bool); ok[int(92*k):E(1012,q)]=1
+        for a_,e_ in PV.get('skip_stems',{}).get(str(q+1),[]): ok[int(a_*k):int(e_*k)]=0
+        def bars_y(t_,u_):
+            for i,j in ((0,4),(5,10)):
+                if abs(t_-L[i])<26 and abs(u_-L[j])<26: return i,j
+        # thick repeat bar
+        th=cv2.morphologyEx(base,cv2.MORPH_OPEN,np.ones((180,18),np.uint8)); n_,l_,s_,_=cv2.connectedComponentsWithStats(th)
+        for i in range(1,n_):
+            x,y,w,h,_a=s_[i]
+            if x<int(80*k) or w>60: continue
+            bj=bars_y(y+r0,y+h+r0)
+            if not bj: continue
+            Z[max(0,y-6):y+h+6,x-3:x+w+3]=0; base[y:y+h,x-3:x+w+3]=0
+            rect(x,L[bj[0]]-2,x+w,L[bj[1]]+3); nbar+=1
+        # beams and the bracket line of the 1st ending
+        bm=[]
+        op=cv2.morphologyEx(Z,cv2.MORPH_OPEN,np.ones((1,110),np.uint8)); n_,l_,s_,_=cv2.connectedComponentsWithStats(cv2.dilate(op,np.ones((7,1),np.uint8)))
+        for i in range(1,n_):
+            x,y,w,h,_a=s_[i]
+            if w<140 or x<int(92*k): continue
+            xs=np.arange(x+12,x+w-12,3); m=(l_[:,xs]==i)
+            mid=(m*np.arange(Z.shape[0])[:,None]).sum(0)/np.maximum(m.sum(0),1); P=[]
+            for X_,yc in zip(xs,mid):
+                yc=int(round(yc)); col=Z[:,X_]
+                if not col[yc]: continue
+                a_=yc;e_=yc
+                while a_>0 and col[a_-1]: a_-=1
+                while e_<len(col)-1 and col[e_+1]: e_+=1
+                P.append((X_,(a_+e_)/2,e_-a_+1))
+            P=np.array(P,float)
+            if len(P)<20: continue
+            T_=np.median(P[:,2]); P=P[np.abs(P[:,2]-T_)<5]
+            if len(P)<15 or T_>34 or 10<=T_<20: continue      # 10-20 thick: a slur
+            f1=np.polyfit(P[:,0],P[:,1],1); res=P[:,1]-np.polyval(f1,P[:,0]); f1=np.polyfit(P[np.abs(res)<5,0],P[np.abs(res)<5,1],1)
+            if T_<10: 
+                if y+r0>L[0]-60: continue
+                f1=np.array([0,np.polyval(f1,x+w/2)]); T_=5
+            bm.append(dict(a=x,e=x+w,f=f1,t=T_,h=T_>=10))
+        # short beams (two sixteenths, or the inner beam of a group): only next to a parallel one, so nothing else is taken for one
+        op=cv2.morphologyEx(Z,cv2.MORPH_OPEN,np.ones((8,70),np.uint8)); n_,l_,s_,_=cv2.connectedComponentsWithStats(op); sb=[]
+        for i in range(1,n_):
+            x,y,w,h,_a=s_[i]
+            if w<78 or x<int(92*k) or h>75+w*.45: continue
+            P=[]
+            for X_ in range(x+6,x+w-6,2):
+                v=np.flatnonzero(l_[y:y+h,X_]==i)
+                if not len(v): continue
+                a_=e_=y+int(v.mean()); col=Z[:,X_]
+                if not col[a_]: continue
+                while a_>0 and col[a_-1]: a_-=1
+                while e_<len(col)-1 and col[e_+1]: e_+=1
+                if e_-a_<42: P.append((X_,(a_+e_)/2,e_-a_+1))
+            if len(P)<w*.25: continue
+            P=np.array(P,float); T_=np.median(P[:,2]); P=P[np.abs(P[:,2]-T_)<5]
+            if len(P)<w*.2 or not 20<=T_<=36: continue
+            f1=np.polyfit(P[:,0],P[:,1],1)
+            if np.percentile(np.abs(P[:,1]-np.polyval(f1,P[:,0])),80)>2.5 or abs(f1[0])>.45: continue
+            if any(o['h'] and o['a']-14<x+w/2<o['e']+14 and abs(np.polyval(o['f'],x+w/2)-np.polyval(f1,x+w/2))<20 for o in bm): continue
+            b_=dict(a=x,e=x+w,f=f1,t=T_,h=True)
+            if w<150: sb.append(b_)
+            elif abs(f1[0])>.18 and len(P)>w*.3: bm.append(b_); print('  steep beam, system',q+1,'x',int(x/k),'y',int((P[0,1]+r0)/k))
+        for b_ in sb:
+            c_=(b_['a']+b_['e'])/2
+            if any(o is not b_ and o['h'] and o['a']-14<c_<o['e']+14 and 25<abs(np.polyval(o['f'],c_)-np.polyval(b_['f'],c_))<60 and abs(o['f'][0]-b_['f'][0])<.12 for o in bm+sb): bm.append(b_); print('  short beam, system',q+1,'x',int(b_['a']/k),'y',int((np.polyval(b_['f'],c_)+r0)/k))
+        # a beam runs on as far as its ink does
+        for b_ in bm:
+            if not b_['h']: continue
+            for end,sg in(('a',-1),('e',1)):
+                X_=int(b_[end]); far=X_; miss=0
+                while abs(X_-b_[end])<120 and miss<4 and 0<=X_+sg<Z.shape[1]:
+                    X_+=sg; y_=np.polyval(b_['f'],X_); r_=Z[max(0,int(y_-b_['t']/2+4)):int(y_+b_['t']/2-3),X_]; over=Z[max(0,int(y_-b_['t']/2-9)):max(0,int(y_-b_['t']/2-5)),X_]; under=Z[int(y_+b_['t']/2+6):int(y_+b_['t']/2+10),X_]
+                    if r_.size and r_.mean()>.9 and not(over.all() and under.all()): far=X_; miss=0
+                    else: miss+=1
+                if abs(far-b_[end])>25: print('  beam runs on, system',q+1,'x',int(b_[end]),'->',far); b_[end]=far
+        # vertical lines: bar lines and stems
+        wide=cv2.morphologyEx(Z,cv2.MORPH_OPEN,np.ones((1,18),np.uint8))
+        thin=cv2.morphologyEx(Z&~wide&1,cv2.MORPH_CLOSE,np.ones((25,1),np.uint8))
+        op=cv2.morphologyEx(cv2.dilate(thin,np.ones((1,5),np.uint8)),cv2.MORPH_OPEN,np.ones((48,1),np.uint8)); op[:,~ok]=0
+        n_,l_,s_,_=cv2.connectedComponentsWithStats(op); st=[]
+        for i in range(1,n_):
+            x,y,w,h,_a=s_[i]; R_=[]
+            for y_ in range(y,y+h):
+                xs=np.flatnonzero(l_[y_,x:x+w]==i)
+                if not len(xs): continue
+                u=hrun(Z[y_],int(x+xs.mean()),8)
+                if u and u[1]-u[0]<=(24 if x>PALE else 15): R_.append((y_,(u[0]+u[1])/2))
+            if len(R_)<40: continue
+            R_=np.array(R_); f1=np.polyfit(R_[:,0],R_[:,1],1); e_=np.abs(R_[:,1]-np.polyval(f1,R_[:,0]))
+            xm=float(np.median(R_[:,1])); t_,u_=int(R_[0,0]),int(R_[-1,0])+1; info=(q+1,int(xm/k),int((t_+r0)/k),u_-t_,round(float(np.percentile(e_,80)),1),round(float(f1[0]),3))
+            grace=any(abs(xm/k-g)<7 for g in PV.get('grace_stems',{}).get(str(q+1),[]))
+            bar=bars_y(t_+r0,u_+r0)
+            onbeam=any(b_['h'] and b_['a']-14<xm<b_['e']+14 and min(abs(t_-np.polyval(b_['f'],xm)),abs(u_-np.polyval(b_['f'],xm)))<30 for b_ in bm)
+            short=onbeam and t_+r0>L[0]-20                 # inside the staff a short stem under a beam is real; above it it may be part of a sign
+            if not bar and (t_+r0>L[5]-45 or u_-t_<(70 if grace else 48 if short else 60 if onbeam else 95) or np.percentile(e_,80)>(3 if short else 2.6) or abs(f1[0])>.05):
+                print('  not a stem (system,x,y,len,wobble,slant)',info); continue
+            hd=u_-t_>(L[4]-L[0])*.6 and max(Z[max(0,int(c_)-14):int(c_)+14,int(xm)-46:int(xm)-10].mean() for c_ in range(int(u_)-20,int(u_)+30,5))>.93      # a very high note: long, with a head at its foot
+            if not bar and not grace and not onbeam and not hd and u_+r0<L[0]-(L[4]-L[0])*.375: print('  above the staff, part of a sign',info); continue
+            if grace: print('  grace stem',info)
+            xi=int(round(xm))
+            if not bar:                                    # reach into the notehead
+                for _ in range(14):
+                    if wide[u_,xi-6:xi+7].any(): u_+=1
+                    if wide[t_-1,xi-6:xi+7].any(): t_-=1
+            st.append(dict(x=xm,t=t_,u=u_,g=grace))
+        st=[v_ for v_ in st if not(v_['g'] and any(o['g'] and o['t']<v_['t'] and abs(o['x']-v_['x'])<40 for o in st))]      # below a grace note: the side of its P or H
+        # a faint stem that stops in white just short of a beam runs on to it
+        for v_ in st:
+            if v_['g']: continue
+            xi=int(round(v_['x'])); on=[np.polyval(b_['f'],v_['x']) for b_ in bm if b_['h'] and b_['a']-14<v_['x']<b_['e']+14]
+            if any(min(abs(yc-v_['t']),abs(yc-v_['u']))<30 for yc in on): continue
+            for far,sg in(('t',-1),('u',1)):
+                y_=v_[far]
+                for yc in on:
+                    if 30<=sg*(yc-y_)<80 and not wide[max(0,y_-12):y_+13,max(0,xi-20):xi+21].any(): print('  stem runs on to its beam, system',q+1,'x',xi); v_[far]=int(round(yc)); break
+        # and one that stops in white just short of its head runs on to it
+        for v_ in st:
+            if v_['g']: continue
+            xi=int(round(v_['x'])); on=[np.polyval(b_['f'],v_['x']) for b_ in bm if b_['h'] and b_['a']-14<v_['x']<b_['e']+14]
+            for far,sg in(('t',-1),('u',1)):
+                y_=v_[far]
+                if not any(abs(yc-v_['u' if far=='t' else 't'])<30 for yc in on) or any(abs(yc-y_)<30 for yc in on): continue
+                solid=cv2.morphologyEx(Z[max(0,y_-60):y_+200,xi-90:xi+91],cv2.MORPH_OPEN,np.ones((30,30),np.uint8)); c_=min(60,y_); near=solid[:,40:141].any(1)
+                if near[max(0,c_-12):c_+13].any(): continue
+                more=[d for d in range(13,100) if 0<=c_+sg*d<len(near) and near[c_+sg*d]]
+                if more: v_[far]=y_+sg*(more[0]+12); print('  stem runs on to its head, system',q+1,'x',xi)
+        # the leg of a letter right under a head lines up with the stem above it, but has no head of its own
+        def leg(v_):
+            up=[o for o in st if o is not v_ and not o['g'] and abs(o['x']-v_['x'])<7 and 0<v_['t']-o['u']<70 and any(b_['h'] and b_['a']-14<o['x']<b_['e']+14 and abs(np.polyval(b_['f'],o['x'])-o['t'])<30 for b_ in bm)]
+            if v_['g'] or not up or v_['u']-v_['t']>110: return False
+            xi=int(v_['x']); z_=cv2.morphologyEx(Z[max(0,v_['t']-10):v_['u']+40,max(0,xi-38):xi+39],cv2.MORPH_OPEN,np.ones((30,30),np.uint8)); return not z_[25:].any()
+        for v_ in [v_ for v_ in st if leg(v_)]: print('  leg of a letter, system',q+1,'x',int(v_['x'])); st=[o for o in st if o is not v_]
+        # a stem ends at its outer beam: what goes on above (the dot of a fermata) is another sign
+        for v_ in st:
+            on=[np.polyval(b_['f'],v_['x']) for b_ in bm if b_['h'] and b_['a']-14<v_['x']<b_['e']+14]
+            if on and not v_['g'] and 25<min(on)-v_['t']<90 and v_['u']-max(on)>60: v_['t']=int(round(min(on))); print('  stem cut at its beam, system',q+1,'x',int(v_['x']))
+        # the closed end of two beams is no stem
+        def stub(v_):
+            on=[np.polyval(b_['f'],v_['x']) for b_ in bm if b_['h'] and b_['a']-14<v_['x']<b_['e']+14]
+            return len(on)>1 and max(on)-min(on)<70 and not v_['g'] and v_['t']>min(on)-25 and v_['u']<max(on)+25
+        st=[v_ for v_ in st if not stub(v_)]
+        # near the spine a stem can be too faint to find: a beam never ends without one, so look for the head below or above its end
+        for b_ in bm:
+            if not b_['h']: continue
+            for e_,sg in((b_['a'],-1),(b_['e'],1)):
+                if any(abs(v_['x']-e_)<25 for v_ in st) or sum(b_['a']-14<v_['x']<b_['e']+14 for v_ in st)<2: continue
+                yc=np.polyval(b_['f'],e_); all_=[np.polyval(o['f'],e_) for o in bm if o['h'] and o['a']-14<e_<o['e']+14 and abs(np.polyval(o['f'],e_)-yc)<90]+[yc]; up=np.mean([v_['u']-np.polyval(b_['f'],v_['x']) > np.polyval(b_['f'],v_['x'])-v_['t'] for v_ in st if b_['a']-14<v_['x']<b_['e']+14])>.5
+                a_=int(e_)-30; w_=cv2.morphologyEx(Z[:,a_:int(e_)+30],cv2.MORPH_OPEN,np.ones((24,24),np.uint8)).any(1); ys=np.flatnonzero(w_); ys=ys[(ys>max(all_)+40)&(ys<yc+450)] if up else ys[(ys<min(all_)-40)&(ys>yc-450)]
+                if not len(ys): continue
+                x=float(e_-sg*HW); y=int(ys[0]+12 if up else ys[-1]-12); st.append(dict(x=x,t=int(min(all_)) if up else y,u=y if up else int(max(all_)),g=False)); print('  stem added at the end of a beam, system',q+1,'x',int(x/k))
+        # sixteenths: a stem that stops at the inner beam really runs on to the outer one
+        for v_ in st:
+            for far,sg in(('t',-1),('u',1)):
+                on=[np.polyval(b_['f'],v_['x']) for b_ in bm if b_['h'] and b_['a']-14<v_['x']<b_['e']+14]
+                if not any(abs(yc-v_[far])<30 for yc in on): continue
+                more=[yc for yc in on if 30<sg*(yc-v_[far])<80]
+                if more: v_[far]=int(round(sg*max(sg*yc for yc in more)))
+        # a bar line crosses both staff and TAB; a stem that happens to span the staff does not
+        for v_ in st: v_['bj']=bars_y(v_['t']+r0,v_['u']+r0)
+        for v_ in st:
+            if v_['bj'] and not any(o['bj'] and o['bj']!=v_['bj'] and abs(o['x']-v_['x'])<40 for o in st): v_['bj']=None
+        st=[v_ for v_ in st if v_['bj'] or v_['t']+r0<L[5]-45]      # sides of digits in one column, no bar line in the staff above: not a line
+        for v_ in st: v_['b']=v_['bj']
+        bl=[v_ for v_ in st if v_['b']]
+        for v_ in bl:
+            mate=sorted(o['x'] for o in bl if abs(o['x']-v_['x'])<40 and o['b']!=v_['b']); own=sorted(o['x'] for o in bl if abs(o['x']-v_['x'])<40 and o['b']==v_['b'])
+            v_['xx']=(v_['x']+mate[own.index(v_['x'])])/2 if len(mate)==len(own) else v_['x']      # double bar: left goes with left, right with right
+        for v_ in st:
+            xi=int(round(v_['x'])); on=[]
+            for y_ in range(max(0,v_['t']-3),min(Z.shape[0],v_['u']+3)):
+                u=hrun(Z[y_],xi,8)
+                if u and u[1]-u[0]<=(24 if xi>PALE else 10 if (xi<960*k or not BENT) and min(abs(y_+r0-y) for y in L)>10 else 17) and not (not v_['b'] and y_<v_['t']+60 and Z[y_,u[1]+1:u[1]+50].any() and not any(b_['h'] and abs(np.polyval(b_['f'],xi)-v_['t'])<30 for b_ in bm)): Z[y_,u[0]:u[1]]=0
+        double=lambda b_,v_:b_['h'] and any(o is not b_ and o['h'] and o['a']-14<v_['x']<o['e']+14 and 25<abs(np.polyval(o['f'],v_['x'])-np.polyval(b_['f'],v_['x']))<80 for o in bm)
+        for b_ in bm:
+            near=[v_ for v_ in st if not v_['b'] and b_['a']-14<v_['x']<b_['e']+14 and (v_['t']+30<np.polyval(b_['f'],v_['x'])<v_['u']-30 and double(b_,v_) or min(abs(v_['t']-np.polyval(b_['f'],v_['x'])),abs(v_['u']-np.polyval(b_['f'],v_['x'])))<30)]
+            if b_['h']:
+                if len(near)<2: print('  beam without stems, left as is, system',q+1,'x',b_['a']); b_['skip']=1; continue
+                b_['a2']=min(v_['x'] for v_ in near)-HW; b_['e2']=max(v_['x'] for v_ in near)+HW
+                if b_['a2']-b_['a']>25: print('  beam start has no stem',q+1,int(b_['a']/k)); b_['a2']=b_['a']
+                if b_['e']-b_['e2']>25: print('  beam end has no stem',q+1,int(b_['e']/k)); b_['e2']=b_['e']
+                for v_ in near:
+                    yc=np.polyval(b_['f'],v_['x'])
+                    e_='t' if abs(v_['t']-yc)<abs(v_['u']-yc) else 'u'
+                    if abs(v_[e_]-yc)<30 or not double(b_,v_): v_[e_]=yc
+            else:
+                b_['a2'],b_['e2']=b_['a'],b_['e']
+                for v_ in near: b_['a2']=v_['x']-HW; v_['t']=np.polyval(b_['f'],0)-2.5
+        for b_ in bm:
+            if b_.get('skip'): continue
+            for X_ in range(int(b_['a'])-10,int(b_['e'])+11):
+                yc=int(round(np.polyval(b_['f'],X_))); a_=int(b_['t']/2)+7; Z[max(0,yc-a_):yc+a_+1,X_]=0
+            h_=b_['t']/2; p=lambda X_,o:(X_,np.polyval(b_['f'],X_)+o+r0)
+            POLY.append([p(b_['a2'],-h_),p(b_['e2'],-h_),p(b_['e2'],h_),p(b_['a2'],h_)]); nbm+=1
+        for v_ in st:
+            if v_['b']: i,j=v_['b']; rect(v_['xx']-HW,L[i]-2,v_['xx']+HW,L[j]+3); nbar+=1
+            else: rect(v_['x']-HW,v_['t']+r0,v_['x']+HW,v_['u']+r0); nst+=1
+        flt=lambda **d:{a:round(float(b_),1) for a,b_ in d.items()}
+        GEOM.append(dict(lines=[y-y0 for y in L],
+            stems=[flt(x=v_['x']-x0,t=v_['t']+r0-y0,u=v_['u']+r0-y0) for v_ in st if not v_['b']],
+            beams=[flt(a=b_['a2']-x0,e=b_['e2']-x0,ya=np.polyval(b_['f'],b_['a2'])+r0-y0,ye=np.polyval(b_['f'],b_['e2'])+r0-y0,t=b_['t']) for b_ in bm if b_['h'] and not b_.get('skip')],
+            bars=sorted({round(v_['xx']-x0) for v_ in st if v_['b'] and v_['b'][0]==0})+[(xR if BENT else XE[q]-2)-x0]))
+        # left edge of the system
+        for X_ in ([xL] if BENT else [xL,XE[q]-3]):
+            for y_ in range(L[0]-6,L[10]+7):
+                if X_!=xL and L[4]+7<y_<L[5]-6: continue
+                u=hrun(ink[y_],X_,12)
+                if u and u[1]-u[0]<=16: ink[y_,u[0]:u[1]]=0
+        rect(xL-HW,L[0]-2,xL+HW,L[10]+3); nbar+=1
+    print('straight: stems',nst,'beams',nbm,'bar lines',nbar)
+    # crumbs left where lines were lifted out
+    n,l,s,_=cv2.connectedComponentsWithStats(ink,connectivity=8); lut=np.ones(n,np.uint8); lut[0]=0
+    for i in range(1,n):
+        old=before[s[i,1]-1:s[i,1]+s[i,3]+1,s[i,0]-1:s[i,0]+s[i,2]+1].sum()
+        if s[i,4]<200 and old>s[i,4]*1.25: lut[i]=0
+    ink=lut[l]
+    c=ink[y0:y1,x0:x1]
+    # for recognize.py: symbols with every straight line lifted out, plus where those lines were (same pixel grid)
+    cv2.imwrite(work('symbols.png'),255-c*255)
+    json.dump(dict(systems=GEOM,px=k,left=xL-x0),open(work('geometry.json'),'w'))
+    lines=[]
+    d=trace_all(c)
+    for (a,e),(t_,u_) in BARS:
+        X=[(v-x0)*S for v in (a,e)]; Z=[(v-y0)*S for v in (t_,u_)]
+        lines.append(f'M{X[0]:.2f} {Z[0]:.2f}H{X[1]:.2f}V{Z[1]:.2f}H{X[0]:.2f}Z'); c[t_-y0:u_-y0,a-x0:e-x0]=1
+    PM=np.zeros_like(c)
+    for P in POLY:
+        Q=[((x-x0),(y-y0)) for x,y in P]
+        if sum(Q[i][0]*Q[(i+1)%4][1]-Q[(i+1)%4][0]*Q[i][1] for i in range(4))<0: Q=Q[::-1]
+        lines.append('M'+'L'.join(f'{x*S:.2f} {y*S:.2f}' for x,y in Q)+'Z'); [cv2.fillPoly(m_,[np.round(np.array(Q)).astype(np.int32)],1) for m_ in (c,PM)]
+    cv2.imwrite(work('ink.png'),255-c*255)
+    np.save(work('before.npy'),before[y0:y1,x0:x1])
+    dd=lambda m:cv2.dilate(m,np.ones((15,15),np.uint8)); o_=before[y0:y1,x0:x1]
+    for nm,m in (('lost',o_&~dd(c)&1),('added',PM&~dd(pre[y0:y1,x0:x1])&1)):
+        n_,_l,s_,_=cv2.connectedComponentsWithStats(m.astype(np.uint8)); print(nm,[(int(v[0]/k+12),int(v[1]/k+70),int(v[4])) for v in s_[1:] if v[4]>25][:20])
+    json.dump(dict(lines=''.join(lines),d=d,w=round(c.shape[1]*S,1),h=round(c.shape[0]*S,1),sx=k*S,tab=[[ (yy(v)-y0)*S for v in V[q*11+5:q*11+11]] for q in range(NS)],staff=[(yy(V[q*11])-y0)*S for q in range(NS)]),open(work('path.json'),'w'))
+    print('bytes',len(d),'sec',round(time.time()-t,1))
+    h,w=c.shape;i=255-c*255
+    cv2.imwrite(work('ink_s.jpg'),cv2.resize(i,None,fx=1500/h,fy=1500/h,interpolation=cv2.INTER_AREA))
+    cv2.imwrite(work('ink_r.jpg'),cv2.resize(i[int(h*.6):int(h*.97),int(w*.6):],None,fx=.5,fy=.5,interpolation=cv2.INTER_AREA))

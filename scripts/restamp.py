@@ -1,0 +1,200 @@
+"""Second look for the page: every named symbol replaced by the average of its own pile. Writes restamp.json (paths)."""
+import cv2,json,numpy as np,potrace
+from page import work
+import symbols,slurs
+from scipy.optimize import minimize
+from vectorize import trace_all
+from vote import Votes
+S=.2; UP=4                                    # drawing units per pixel; templates are traced enlarged for smooth edges
+KEEP={'ignore','arpeggio','natural','fermata'}; shapes=[]; arc=[]
+ink,geo,P=symbols.run(); hidden=json.load(open(work('bars.json')))['hidden_heads']
+rest=ink.copy(); view=np.zeros_like(ink)
+def outline(m,anchor=None):
+    """average look -> (mask, path relative to its centre, or to the anchor pixel)"""
+    b=cv2.GaussianBlur(cv2.resize(m,None,fx=UP,fy=UP,interpolation=cv2.INTER_CUBIC),(0,0),UP*1.2)>.5
+    n,l,s,_=cv2.connectedComponentsWithStats(b.astype(np.uint8)); b=(l>0)&(s[l,4]>UP*UP*40) if anchor else (l>0)&(s[l,4]>=.3*s[1:,4].max())      # a 5 cut in two by its string: both halves
+    ys,xs=np.nonzero(b); cx,cy=(xs.min()+xs.max()+1)/2,(ys.min()+ys.max()+1)/2; out=[]
+    if anchor: cx,cy=(anchor[0]+.5)*UP,(anchor[1]+.5)*UP
+    for c in potrace.Bitmap(~b).trace(turdsize=UP*UP*12,alphamax=1.1,opttolerance=.6):
+        pt=lambda q:((q.x-cx)/UP,(q.y-cy)/UP); out.append(('M',[pt(c.start_point)]))
+        for g in c.segments: out.append(('L',[pt(g.c),pt(g.end_point)]) if g.is_corner else ('C',[pt(g.c1),pt(g.c2),pt(g.end_point)]))
+        out.append(('Z',[]))
+    if anchor: return cv2.resize(b.astype(np.uint8),m.shape[::-1],interpolation=cv2.INTER_AREA),out,anchor
+    mask=b[ys.min():ys.max()+1,xs.min():xs.max()+1].astype(np.uint8)
+    return cv2.resize(mask,None,fx=1/UP,fy=1/UP,interpolation=cv2.INTER_AREA),out
+OVAL=[]
+def oval(a,b,t,x=0,y=0):
+    """path of an oval: half axes, turn, centre"""
+    k=.5522847; R=np.array([[np.cos(t),np.sin(t)],[-np.sin(t),np.cos(t)]]); q=lambda *z:[tuple(np.array(p)*[a,b]@R+[x,y]) for p in z]
+    return [('M',q((1,0))),('C',q((1,k),(k,1),(0,1))),('C',q((-k,1),(-1,k),(-1,0))),('C',q((-1,-k),(-k,-1),(0,-1))),('C',q((k,-1),(1,-k),(1,0))),('Z',[])]
+def ellipse(m):
+    """filled heads all lost a corner to a stem: fit a clean oval, ignoring what sticks out"""
+    c=max(cv2.findContours((cv2.resize(m,None,fx=UP,fy=UP,interpolation=cv2.INTER_CUBIC)>.5).astype(np.uint8),cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_NONE)[0],key=len)[:,0].astype(np.float32)
+    P=c
+    for _ in range(12):
+        (cx,cy),(A,B),t=cv2.fitEllipse(P); t=np.radians(t); u=(c-[cx,cy])@np.array([[np.cos(t),-np.sin(t)],[np.sin(t),np.cos(t)]]); r=np.hypot(u[:,0]/A*2,u[:,1]/B*2)
+        P=c[r<np.quantile(r,.75)].astype(np.float32)
+    path=oval(A/2/UP,B/2/UP,t)
+    n=int(max(A,B)/UP)+6; mask=np.zeros((n,n),np.uint8); cv2.ellipse(mask,((n/2-.5,n/2-.5),(A/UP,B/UP),float(np.degrees(t))),1,-1)
+    OVAL[:]=[A/UP,B/UP,t] if not OVAL else OVAL; ys,xs=np.nonzero(mask); print(f'  oval head {A/UP:.0f}x{B/UP:.0f}'); return mask[ys.min():ys.max()+1,xs.min():xs.max()+1],path
+def oval_ring(m,anchor,seen,head):
+    """hollow head: an oval outside and one inside, fitted together to what the prints show; starts from the filled head"""
+    Y,X=np.mgrid[:m.shape[0],:m.shape[1]].astype(float); A,B,t=head; w=seen*(cv2.dilate((m>.3).astype(np.uint8),np.ones((9,9),np.uint8))>0)
+    def soft(v): cx,cy,a,b,r=v; u=(X-cx)*np.cos(r)+(Y-cy)*np.sin(r); z=(Y-cy)*np.cos(r)-(X-cx)*np.sin(r); return 1/(1+np.exp(np.clip((np.hypot(u/a,z/b)-1)*min(abs(a),abs(b)),-30,30)))
+    miss=lambda v:float((w*abs(soft(v[:5])*(1-soft(v[5:]))-m)).sum()/(w*m).sum()); best=None
+    for k in(.45,.6):
+        v0=[*anchor,A/2,B/2,t,*anchor,A/2*k,B/2*.85,t]; r=minimize(miss,v0,method='Nelder-Mead',options=dict(maxiter=4000,maxfev=4000,initial_simplex=np.array([v0]+[[q+(d if i==j else 0) for j,q in enumerate(v0)] for i,d in enumerate([4,4,4,4,.15]*2)])))
+        if best is None or r.fun<best.fun: best=r
+    path=[]; mask=np.zeros(m.shape,np.uint8)
+    for v,fill in((best.x[:5],1),(best.x[5:],0)):
+        cx,cy,a,b,r=v; path+=oval(a,b,r,cx-anchor[0],cy-anchor[1]); mask[soft(v)>.5]=fill; print(f'  hollow head oval {2*abs(a):.0f}x{2*abs(b):.0f}')
+    print(f'  hollow head misses {best.fun:.0%} of the visible ink'); return mask,path,anchor
+def join(m,x):
+    """a stroke crossing the stem was cut by it: reconnect the two halves along the stroke, and carry the flag up to the stem"""
+    m=m.copy(); r=m[:,x+8].copy()
+    for i in range(x,x+8): m[:,i]=np.maximum(m[:,i],r)
+    b=(m>.5).astype(np.uint8); parts=lambda q:sum(v[4]>25 for v in cv2.connectedComponentsWithStats(q,connectivity=8)[2][1:]); best=(parts(b),0,b)
+    if best[0]<2: return m
+    for t in range(15,76,5):
+        for L in(17,23,29):
+            k=np.zeros((L,L),np.uint8); c=L//2; d=np.array([np.cos(np.radians(t)),-np.sin(np.radians(t))])*c; cv2.line(k,tuple(int(round(v)) for v in c-d),tuple(int(round(v)) for v in c+d),1,1)
+            z=np.pad(b,L); z=cv2.morphologyEx(z,cv2.MORPH_CLOSE,k)[L:-L,L:-L]; q=b.copy(); q[:,x-12:x+13]|=z[:,x-12:x+13]; n=(parts(q),int(q.sum()-b.sum()),q)
+            if n[:2]<best[:2] : best=n
+    return np.maximum(m,best[2].astype(np.float32))
+def place(o,x,y,flip=False):
+    m,path=o[:2]; d=''
+    if flip: m=m[::-1]; path=[(c,[(a,-b) for a,b in p]) for c,p in path]
+    for c,pts in path: d+=c+' '.join(f'{a*S:.2f} {b*S:.2f}' for a,b in pts)
+    a,b=int(round(y-m.shape[0]/2)),int(round(x-m.shape[1]/2))
+    if len(o)>2: a,b=int(round(y))-(m.shape[0]-1-o[2][1] if flip else o[2][1]),int(round(x))-o[2][0]
+    view[a:a+m.shape[0],b:b+m.shape[1]]|=m
+    if d not in shapes: shapes.append(d)
+    return shapes.index(d),round(float(x)*S,2),round(float(y)*S,2)         # each template is stored once, then only placed
+def lift(i):
+    """take one printed symbol out of what is left to trace"""
+    rest[i['y']:i['y']+i['h'],i['x']:i['x']+i['w']]&=1-i['img']
+def locate(i,m):
+    """where the template fits best on one printed symbol"""
+    A=np.pad(i['img'],14).astype(np.float32); t=m.astype(np.float32)
+    H=max(A.shape[0],t.shape[0]); W=max(A.shape[1],t.shape[1]); B=np.zeros((H,W),np.float32); B[:A.shape[0],:A.shape[1]]=A
+    c=cv2.matchTemplate(B,t,cv2.TM_CCORR); y,x=np.unravel_index(c.argmax(),c.shape)
+    return i['x']-14+x+t.shape[1]/2,i['y']-14+y+t.shape[0]/2
+votes=Votes(ink,geo); sym=[];lines=[]; sysm=geo['systems']; looks={}; groups={}; best={}; heads=[]
+for kind,ps in P.items():
+    for p in ps:
+        n=p[0]['name']
+        if n is None or n in KEEP: continue
+        size='small' if kind=='tab' and (p[0]['h']<58 or p[0]['h']<62 and p[0]['w']<40) else ''
+        groups.setdefault((kind,n,size),[]).extend(p); best.setdefault((kind,n,size),p)     # piles come largest first
+def fermata(p):
+    """the bow of a fermata: all prints, upside-down ones turned, both halves alike"""
+    down=lambda i:i['img'][:i['h']//3,i['w']//3:-(i['w']//3)].sum()<i['img'][-(i['h']//3):,i['w']//3:-(i['w']//3)].sum()
+    up=[i['img'][::-1] if down(i) else i['img'] for i in p]; h,w=(int(np.median(v)) for v in zip(*(m.shape for m in up)))
+    m=np.pad(np.mean([cv2.resize(m.astype(np.float32),(w,h),interpolation=cv2.INTER_AREA) for m in up],0),6); return outline((m+m[:,::-1])/2),[down(i) for i in p]
+head=None; count=0; hoff=None; graces=[]
+for (kind,n,size),p in groups.items():
+    o=ellipse(symbols.mean(p)) if n in('head','grace') else outline(symbols.mean(best[kind,n,size] if n in ('H','P') else [i for i in p if len(p)>3 or i['w']>.82*max(j['w'] for j in p)]))   # a damaged letter takes the look of the good ones; of two or three prints, one squeezed by the fold does not count
+    if size and (kind,n,'') in groups:                               # grace-note number: the same digit, smaller; its own prints are too few to see past the string
+        big=symbols.mean(groups[kind,n,'']); small=[i['h'] for (k_,_,z),g in groups.items() if k_=='tab' and z for i in g]
+        o=outline(cv2.resize(big,None,fx=(f:=np.median(small)/np.median([i['h'] for i in groups[kind,n,'']])),fy=f,interpolation=cv2.INTER_AREA))
+    pos=[locate(i,o[0]) for i in p]
+    if n in('half','whole','sharp','H','P','clef') and len(p)>1:             # fill the cuts of one print from the others
+        hh,ww=o[0].shape; box=(-(ww//2)-8,-(hh//2)-8,ww//2+8,hh//2+8); Q=[]
+        for i,(x,y) in zip(p,pos):
+            oth=ink.copy(); oth[i['y']:i['y']+i['h'],i['x']:i['x']+i['w']]&=1-i['img']; L=sysm[i['sys']]['lines']; gap=(L[4]-L[0])/4
+            led=[L[4]+k*gap for k in range(1,6)] if n in('half','whole') else []
+            for e in led: oth[int(e-6):int(e+7)]=0
+            Q.append(votes.patch(x,y,box,oth,extra=led))
+        m,sh,miss,dark=votes.merge(Q); pos=[(round(x)-a,round(y)-b) for (x,y),(a,b) in zip(pos,sh)]; o=oval_ring(m,(-box[0],-box[1]),votes.seen,OVAL) if n=='half' else outline(m,(-box[0],-box[1]))
+        print(f'  {n}: prints disagree {np.mean(miss):.0%} (worst {max(miss):.0%}), hidden in all of them {dark:.0%}'); looks[n]=m
+    if n=='head': head=o
+    if kind=='tab':                                                  # same height above every string
+        ref=[sysm[i['sys']]['lines'][4+i['line']] for i in p]; off=np.median([y-r for (_,y),r in zip(pos,ref)]); pos=[(x,r+off) for (x,_),r in zip(pos,ref)]
+    elif n=='clef':                                                  # same place on every staff
+        ref=[sysm[i['sys']]['lines'][3] for i in p]; print('  clef shifts',[(round(x),round(y-r)) for (x,y),r in zip(pos,ref)]); off=np.median([y-r for (_,y),r in zip(pos,ref)]); mx=np.median([x for x,_ in pos]); pos=[(mx,r+off) for r in ref]
+    elif n in('head','half','grace'):                                # exactly on its line or space
+        q=[]
+        for (x,y),i in zip(pos,p):
+            L=sysm[i['sys']]['lines']; g=(L[4]-L[0])/8; q.append((x,L[4]-round((L[4]-y)/g)*g))
+        off=np.median([y-b for (_,y),(_,b) in zip(pos,q)]); pos=[(x,y+off) for x,y in q]
+        if n=='head': hoff=off
+        if n=='grace': graces=[(i['sys'],x,y) for (x,y),i in zip(pos,p)]
+        if n!='grace': heads+=[(i['sys'],x,y-off+(hoff if hoff is not None else off)) for (x,y),i in zip(pos,p)]
+    for i,(x,y) in zip(p,pos):
+        lift(i); sym.append(place(o,x,y)); count+=1
+    print(f'  {kind} {n} {size} x{len(p)}')
+bows=[i for ps in P['staff'] for i in ps if i['name']=='fermata']; nats=[i for ps in P['staff'] for i in ps if i['name']=='natural']
+if bows:
+    o,turned=fermata(bows)
+    for i,f in zip(bows,turned): lift(i); sym.append(place(o,i['cx'],i['cy'],f)); count+=1
+# heads inside clumps: clear a rim around the head, but keep what a flag or slur needs to stay attached
+for q,x,y in hidden:
+    L=sysm[q]['lines']; g=(L[4]-L[0])/8; y=L[4]-round((L[4]-y)/g)*g+hoff; m=head[0]; r=np.zeros_like(rest)
+    a,b=int(round(y-m.shape[0]/2)),int(round(x-m.shape[1]/2)); r[a:a+m.shape[0],b:b+m.shape[1]]=m
+    w=(slice(a-60,a+m.shape[0]+60),slice(b-60,b+m.shape[1]+60)); rim=cv2.dilate(r[w],np.ones((25,25),np.uint8)); z=rest[w].copy(); out=z&(1-rim)
+    n_,l,s,_=cv2.connectedComponentsWithStats(out); far=np.isin(l,[i for i in range(1,n_) if s[i,4]>60]).astype(np.uint8)
+    rest[w]=far|(z&rim&cv2.dilate(far,np.ones((27,27),np.uint8))&(1-cv2.erode(r[w],np.ones((5,5),np.uint8)))) if far.any() else out
+    sym.append(place(head,x,y)); heads.append((q,x,y)); count+=1
+# ledger lines: straight, as many as each head needs, usual width of this page
+old=[]; want=[]
+for q,s in enumerate(sysm):
+    L=s['lines']; T=L[5:]; bottom=int(T[0]-(T[5]-T[0])/5*.6); gap=(L[4]-L[0])/4; led=ink&(1-symbols.strip_ledgers(ink,s,bottom)); led[:int(L[0]-4*gap)]=0; led[bottom:]=0
+    st=cv2.connectedComponentsWithStats(led)[2][1:]; old+=[w for x,y,w,h,a in st if w>gap*1.4]
+    for sq,x,y in heads:
+        if sq!=q: continue
+        p=round((L[4]-y+hoff)/(gap/2)); ks=[k for k in range(1,6) if p<=-2*k]+[-4-k for k in range(1,6) if p>=8+2*k]
+        want+=[(x,L[4]+k*gap) for k in ks]
+        if ks: a,b=int(x-gap*1.3),int(x+gap*1.3); rest[:,a:b]&=1-led[:,a:b]
+half=float(np.median(old))/2; got=[]
+for x,Y in want:
+    if any(abs(x-u)<gap*.4 and abs(Y-v)<2 for u,v in got): continue     # shared by a chord
+    got.append((x,Y)); lines.append(f'M{(x-half)*S:.2f} {(Y-2)*S:.2f}H{(x+half)*S:.2f}V{(Y+3)*S:.2f}H{(x-half)*S:.2f}Z'); view[int(Y-2):int(Y+3),int(x-half):int(x+half)]=1
+# slurs and ties: smooth arcs
+arcs=slurs.fit(rest,ink,geo)
+for v,x,y,m,thin in arcs:
+    u,b=slurs.control(v); f=lambda p:f'{p[0]*S:.2f} {p[1]*S:.2f}'
+    arc.append(f'M{f(u[0])}C{f(u[1])} {f(u[2])} {f(u[3])}L{f(b[3])}C{f(b[2])} {f(b[1])} {f(b[0])}Z')
+    w=rest[y:y+m.shape[0],x:x+m.shape[1]]; w[:]&=1-(m&thin)
+    P=np.vstack([slurs.B.T@np.array(u),(slurs.B.T@np.array(b))[::-1]]); cv2.fillPoly(view,[np.round(P).astype(np.int32)],1)
+print(' ',len(arcs),'slurs redrawn')
+# flags: hang from the end of a stem; all prints of a kind (up ones mirrored) help each other
+found={}
+for q,s in enumerate(sysm):
+    L=s['lines']; gap=(L[4]-L[0])/4
+    for v in s['stems']:
+        if any(b['a']-8<=v['x']<=b['e']+8 and min(abs(e-np.interp(v['x'],[b['a'],b['e']],[b['ya'],b['ye']])) for e in(v['t'],v['u']))<b['t'] for b in s['beams']): continue
+        if any(i['sys']==q and abs(i['cx']-v['x'])<gap*.6 and v['t']-gap<i['cy']<v['u']+gap for i in nats): continue      # side of a natural sign
+        for end,up in((v['t'],True),(v['u'],False)):
+            a,b=(end,end+gap*1.3) if up else (end-gap*1.3,end); x=v['x']
+            if rest[int(a):int(b),int(x+6):int(x+gap*.75)].any(1).mean()<.6: continue
+            if any(g==q and abs(x-h[0])<gap and abs(end-h[1])<gap*.75 for g,*h in graces): continue     # the end with the head
+            small=any(q==g and abs(x-u)<gap*.6 and abs((v['u'] if up else v['t'])-w)<gap*.7 for g,u,w in graces)
+            found.setdefault('grace flag' if small else 'flag',[]).append((q,x,end,up,gap))
+for n,F in found.items():
+    gap=F[0][4]; oth=cv2.dilate(view,np.ones((3,3),np.uint8))
+    for wide in(1.15,1.5):      # a wider look when the flag runs out of the frame
+        box=(-int(gap*.45),-int(gap*.2),int(gap*wide),int(gap*(1.75 if n=='grace flag' else 3.1))); m,sh,miss,dark=votes.merge([votes.patch(x,e,box,oth,not up) for _,x,e,up,_ in F],9)
+        if not (m[:,-3:]>.5).any(): break
+    print(f'  {n} x{len(F)}: prints disagree',' '.join(f'{v:.0%}' for v in miss),f', hidden in all {dark:.0%}'); looks[n]=m
+    m=join(m,-box[0])
+    o=outline(m,(-box[0],-box[1]))
+    for (_,x,e,up,g),(a,b) in zip(F,sh):
+        y=round(e)-b if up else round(e)+b; x_=int(x); y0,y1=(int(e-g*.4),int(e+box[3])) if up else (int(e-box[3]),int(e+g*.4)); w=rest[y0:y1,x_+box[0]-4:x_+box[2]+4]; w[:]=0
+        sym.append(place(o,round(x)-a,y,not up)); count+=1
+np.savez(work('looks.npz'),**looks)
+# whatever is left (clef, slurs, flags, title) stays as traced; drop crumbs
+n_,l,st,_=cv2.connectedComponentsWithStats(rest); n0,l0,s0,_=cv2.connectedComponentsWithStats(ink); lut=np.ones(n_,np.uint8); lut[0]=0
+stems=[(v['x'],v['t'],v['u']) for s in sysm for v in s['stems']]
+for i in range(1,n_):
+    x,y,w,h,a=st[i]
+    if w<18 and h>w and any(abs(x+w/2-u)<12 and t-9<y and y+h<b+9 for u,t,b in stems): lut[i]=0; continue      # leftover of a stem
+    # the piece of stem between two heads of a chord (its head lies on it or beyond it; the leg of a P or H starts after the head): join it to its stem as one straight line
+    near=[(u,t,b) for u,t,b in stems if w<28 and h>w and abs(x+w/2-u)<12 and (0<=y-b<gap*1.2 and any(abs(X-u)<gap*.9 and y-gap*.2<Y<y+h+gap*1.3 for _,X,Y in heads) or 0<=t-y-h<gap*1.2 and any(abs(X-u)<gap*.9 and y-gap*1.3<Y<y+h+gap*.2 for _,X,Y in heads))]
+    if near:
+        u,t,b=near[0]; lut[i]=0; y0,y1=(b-4,y+h+gap*.3) if y>=b else (y-gap*.3,t+4); lines.append(f'M{(u-3.5)*S:.2f} {y0*S:.2f}H{(u+3.5)*S:.2f}V{y1*S:.2f}H{(u-3.5)*S:.2f}Z'); print('  stem joined through a chord at x',int(u),'y',int(y0),int(y1)); continue
+    if a<450 and h<18 and any(abs(y+h/2-e)<9 for s in sysm for e in s['lines'][:5]): lut[i]=0; continue      # a scrap of staff line
+    if st[i,4]<150:
+        y,x=np.argwhere(l[st[i,1]:st[i,1]+st[i,3],st[i,0]:st[i,0]+st[i,2]]==i)[0]; lut[i]=s0[l0[y+st[i,1],x+st[i,0]],4]==st[i,4]   # keep only if it was a separate mark before
+rest=lut[l]; d=trace_all(rest)
+json.dump(dict(d=d+''.join(arc),shapes=shapes,places=sym,lines=''.join(lines)),open(work('restamp.json'),'w'))
+view|=rest; cv2.imwrite(work('restamp.png'),255-view*255); print(count,'symbols placed,',len(lines),'ledger lines straightened')

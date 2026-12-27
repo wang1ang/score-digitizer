@@ -1,0 +1,172 @@
+"""Cut the symbols-only page into single symbols and sort look-alikes into piles (this page only)."""
+import cv2,json,os,numpy as np
+from scipy.cluster.hierarchy import linkage,fcluster
+from page import PAGE,SRC,work
+SAME=.70        # overlap needed to land in the same pile
+
+def load():
+    ink=(cv2.imread(work('symbols.png'),0)<128).astype(np.uint8)
+    for x0,y0,x1,y1 in PAGE['vectorize'].get('split',[]): ink[y0:y1,x0:x1]=0        # two symbols that touch, parted by hand
+    return ink,json.load(open(work('geometry.json')))
+
+def strip_ledgers(ink,sysm,bottom):
+    """remove ledger lines: wide thin horizontal runs outside the five lines"""
+    L=sysm['lines']; gap=(L[4]-L[0])/4; o=ink.copy()
+    for y0,y1 in ((int(L[0]-4*gap),int(L[0]-gap/2)),(int(L[4]+gap/2),bottom)):
+        z=ink[y0:y1]; run=cv2.morphologyEx(z,cv2.MORPH_OPEN,np.ones((1,int(gap*1.2)),np.uint8))
+        for x in np.flatnonzero(run.any(0)):
+            for y in np.flatnonzero(run[:,x]):
+                a=e=y
+                while a>0 and z[a-1,x]: a-=1
+                while e<len(z)-1 and z[e+1,x]: e+=1
+                if e-a<gap*.22: o[y0+a:y0+e+1,x]=0
+    return o
+
+def parts(img,x0,y0,min_area,sysno,kind,line=None):
+    n,l,s,_=cv2.connectedComponentsWithStats(img,connectivity=8); r=[]
+    if kind=='tab':                                       # a digit cut in two by its string: join two low pieces, one above the other
+        low=[i for i in range(1,n) if s[i,4]>=min_area and 25<s[i,3]<len(img)*.7]
+        for a in low:
+            for b in low:
+                if a<b and abs(s[a,0]+s[a,2]/2-s[b,0]-s[b,2]/2)<12 and s[a,2]<60: l[l==b]=a; x,y=np.minimum(s[a,:2],s[b,:2]); e=np.maximum(s[a,:2]+s[a,2:4],s[b,:2]+s[b,2:4]); s[a]=[x,y,*(e-[x,y]),s[a,4]+s[b,4]]; s[b,4]=0
+    for i in range(1,n):
+        x,y,w,h,a=s[i]
+        if a>=min_area: r.append(dict(sys=sysno,kind=kind,line=line,x=x+x0,y=y+y0,w=w,h=h,cx=x+x0+w/2,cy=y+y0+h/2,img=(l[y:y+h,x:x+w]==i).astype(np.uint8)))
+    return r
+
+def overlap(a,b):
+    """best intersection / union while sliding b a few pixels over a"""
+    A,B=a['img'],b['img']
+    if max(A.shape[0],B.shape[0])>1.35*min(A.shape[0],B.shape[0])+4 or max(A.shape[1],B.shape[1])>1.35*min(A.shape[1],B.shape[1])+4: return 0
+    H=max(A.shape[0],B.shape[0])+8; W=max(A.shape[1],B.shape[1])+8
+    P=np.zeros((H,W),np.float32); y,x=(H-A.shape[0])//2,(W-A.shape[1])//2; P[y:y+A.shape[0],x:x+A.shape[1]]=A
+    m=cv2.matchTemplate(P,B.astype(np.float32),cv2.TM_CCORR).max()
+    return m/(A.sum()+B.sum()-m)
+
+def whole(ink,geo,s):
+    """whole digits in one TAB: a digit is about as tall as the space between two strings"""
+    T=s['lines'][5:]; g=(T[5]-T[0])/5; top=int(T[0]-g); n,l,st,_=cv2.connectedComponentsWithStats(ink[top:int(T[5]+g),geo['left']+20:],connectivity=8)
+    one=[i for i in range(1,n) if .75*g<st[i,3]<1.25*g and st[i,2]<1.2*g]; mid=np.array([st[i,1]+st[i,3]/2+top for i in one])
+    return l,st,one,mid,[y-min(T,key=lambda t:abs(t-y)) for y in mid],[st[i,3]/g for i in one]
+
+def cut(ink,geo):
+    digits=[];staff=[]; W=[whole(ink,geo,s) for s in geo['systems']]; hs=sum((w[5] for w in W),[])
+    tall=len(hs)>8 and np.median(hs)>.97      # digits as tall as the space between strings: no gap to cut along, so whole digits go to their string
+    if tall: shift=int(round(np.median(sum((w[4] for w in W),[]))))
+    for q,s in enumerate(geo['systems']):
+        L=s['lines']; T=L[5:]; g=(T[5]-T[0])/5; gap=(L[4]-L[0])/4; left=geo['left']
+        # TAB: digits sit slightly below their string; find that shift from the page itself
+        rows=ink[int(T[0]-g):int(T[5]+g),left+20:].sum(1); of=np.arange(-14,15)
+        prof=[sum(rows[int(g+k*g+g/2+o)-3:int(g+k*g+g/2+o)+4].sum() for k in range(-1,6) if g+k*g+g/2+o-3>=0) for o in of]
+        best=of[np.flatnonzero(np.array(prof)==min(prof))]; off=int(np.median(best))
+        if tall: off=shift; l,st,one,mid,*_=W[q]; top=int(T[0]-g); area=ink[top:int(T[5]+g),left+20:]
+        for k,y in enumerate(T):
+            a=int(y-g/2+off); b=int(y+g/2+off)
+            if tall:
+                own=[i for i,m in zip(one,mid) if abs(m-y-off)<g/2]; rest=np.where(np.isin(l,one),0,area)[a-top:b-top]
+                for i in own: x_,y_,w_,h_=st[i,:4]; digits+=parts((l[y_:y_+h_,x_:x_+w_]==i).astype(np.uint8),left+20+x_,top+y_,250,q,'tab',k+1)
+                digits+=parts(rest,left+20,a,250,q,'tab',k+1)
+            else: digits+=parts(ink[a:b,left+20:],left+20,a,250,q,'tab',k+1)
+        bottom=int(T[0]-g*.6); clean=strip_ledgers(ink,s,bottom); top=max(0,int(L[0]-(PAGE['vectorize'].get('above') or 4.2*gap)))
+        staff+=parts(clean[top:bottom,left+4:],left+4,top,60,q,'staff')
+    return digits,staff
+
+def piles(items):
+    n=len(items); D=[]
+    for i in range(n):
+        for j in range(i+1,n): D.append(1-overlap(items[i],items[j]))
+    c=fcluster(linkage(D,'average'),1-SAME,'distance') if n>1 else np.ones(n,int)
+    g=[[it for it,k in zip(items,c) if k==v] for v in set(c)]
+    return sorted(g,key=len,reverse=True)
+
+def mean(pile):
+    H=max(p['img'].shape[0] for p in pile)+8;W=max(p['img'].shape[1] for p in pile)+8; S=np.zeros((H,W),np.float32)
+    P0=None
+    for p in pile:
+        A=p['img'].astype(np.float32)
+        if P0 is None: y,x=(H-A.shape[0])//2,(W-A.shape[1])//2; 
+        else: y,x=np.unravel_index(cv2.matchTemplate(P0,A,cv2.TM_CCORR).argmax(),(H-A.shape[0]+1,W-A.shape[1]+1))
+        S[y:y+A.shape[0],x:x+A.shape[1]]+=A
+        P0=S/S.max()
+    return S/len(pile)
+
+def named(all_piles):
+    """names.json: [[area, name, x, y], ...]; a pile is named by any one symbol in it; with several names it is parted, each symbol going to the most similar named one"""
+    f=SRC/'names.json'; N=json.loads(f.read_text()) if f.exists() else []
+    for kind,ps in all_piles.items():
+        for p in ps[:]:
+            ex=[(n,i) for k,n,x,y in N if k==kind for i in p if abs(i['cx']-x)<12 and abs(i['cy']-y)<12]; hit={n for n,_ in ex}
+            for i in p: i['name']=max(ex,key=lambda e:2 if e[1] is i else overlap(i,e[1]))[0] if ex else None
+            if len(hit)>1: k=next(k for k,o in enumerate(ps) if o is p); ps[k:k+1]=sorted(([i for i in p if i['name']==n] for n in sorted(hit)),key=len,reverse=True)
+
+def loose(ink,ps):
+    """a dot stands alone: a scrap with ink going on to its left and right is a piece of a slur"""
+    for p in ps[:]:
+        bad=[i for i in p if i['name']=='dot' and all(ink[i['y']:i['y']+i['h'],c-1:c+2].any() for c in(i['x']-6,i['x']+i['w']+5))]
+        if not bad: continue
+        for i in bad: i['name']=None
+        good=[i for i in p if not any(i is b for b in bad)]; k=next(k for k,o in enumerate(ps) if o is p); ps[k:k+1]=[g for g in(good,bad) if g]
+
+def shapes(ps):
+    """told apart by form, not by likeness: a diamond among the heads has nothing at its corners; an open head in two pieces is one head"""
+    size=[p for p in ps if p[0]['name']=='head']
+    if not size: return
+    hh,hw=np.median([(i['h'],i['w']) for p in size for i in p],0)
+    for p in size:
+        bad=[]
+        for i in p:
+            m=i['img']; h,w=m.shape
+            if h>hh*1.25 or w>hw*1.25 or h<hh*.85: continue
+            r,c=np.nonzero(m); y,x=(r.min()+r.max())/2,np.median(c); q=lambda a,b:m[max(0,int(y+a*h)-2):int(y+a*h)+3,max(0,int(x+b*w)-2):int(x+b*w)+3].mean() if 0<=int(x+b*w)<w else 0
+            if q(-.3,.34)<.2 and q(.3,-.34)<.2 and q(0,0)>.9: bad.append(i)
+        if not bad: continue
+        for i in bad: i['name']='diamond'
+        good=[i for i in p if i['name']!='diamond']; k=next(k for k,o in enumerate(ps) if o is p); ps[k:k+1]=[g for g in(good,bad) if g]
+    bits=[i for p in ps for i in p if i['name'] is None and i['w']<hw*1.15 and i['h']<hh*1.2 and i['w']*i['h']>200]; new=[]
+    for a in bits:
+        for b in bits:
+            if a is b or a['sys']!=b['sys'] or id(a) in new or id(b) in new: continue
+            x,y=min(a['x'],b['x']),min(a['y'],b['y']); w,h=max(a['x']+a['w'],b['x']+b['w'])-x,max(a['y']+a['h'],b['y']+b['h'])-y
+            both=(min(a['x']+a['w'],b['x']+b['w'])-max(a['x'],b['x'])>.3*min(a['w'],b['w'])) and min(a['y']+a['h'],b['y']+b['h'])-max(a['y'],b['y'])>.3*min(a['h'],b['h'])
+            if not both or not(hw*.8<w<hw*1.2 and hh*.85<h<hh*1.25): continue
+            m=np.zeros((h,w),a['img'].dtype)
+            for o in(a,b): m[o['y']-y:o['y']-y+o['h'],o['x']-x:o['x']-x+o['w']]|=o['img']
+            if m[h//2-4:h//2+5,w//2-4:w//2+5].mean()>.3 or not .3<m.mean()<.7: continue
+            new+=[id(a),id(b)]; ps.append([dict(a,x=x,y=y,w=w,h=h,cx=x+w/2,cy=y+h/2,img=m,name='half')])
+    # an H whose bar lies under a staff line: two equal legs side by side
+    model=[i for p in ps for i in p if i['name']=='H']
+    if model:
+        H,W=np.median([(i['h'],i['w']) for i in model],0); legs=[i for p in ps for i in p if i['name'] is None and i['w']<W*.45 and abs(i['h']-H)<H*.15]
+        for a in legs:
+            for b in legs:
+                if a['sys']!=b['sys'] or a['x']>=b['x'] or id(a) in new or id(b) in new or abs(a['y']-b['y'])>5 or abs(a['h']-b['h'])>5: continue
+                x,y=a['x'],min(a['y'],b['y']); w,h=b['x']+b['w']-x,max(a['y']+a['h'],b['y']+b['h'])-y
+                if not W*.8<w<W*1.2: continue
+                m=np.zeros((h,w),a['img'].dtype)
+                for o in(a,b): m[o['y']-y:o['y']-y+o['h'],o['x']-x:o['x']-x+o['w']]|=o['img']
+                new+=[id(a),id(b)]; ps.append([dict(a,x=x,y=y,w=w,h=h,cx=x+w/2,cy=y+h/2,img=m,name='H')])
+    if new: ps[:]=[g for g in([i for i in p if id(i) not in new] for p in ps) if g]
+
+def library(P):
+    """keep the average look of every named pile, so that other pages can be named by comparison"""
+    L=[(k,p[0]['name'],(mean(p)>.5).astype(np.uint8)) for k,ps in P.items() for p in ps if p[0]['name'] and p[0]['name']!='ignore']
+    np.savez_compressed(work(f'library{os.getpid()}.npz'),names=np.array([f'{k}:{n}' for k,n,_ in L]),**{f'm{i}':m[np.ix_(m.any(1),m.any(0))] for i,(*_,m) in enumerate(L)}); os.replace(work(f'library{os.getpid()}.npz'),work('library.npz'))      # in one step: another page may be reading it
+
+def sheet(all_piles,path):
+    """picture of every pile: number, count, average look"""
+    cells=[]
+    for kind,ps in all_piles.items():
+        for i,p in enumerate(ps):
+            c=np.full((190,190,3),255,np.uint8); m=mean(p); f=min(1.3,130/m.shape[0],180/m.shape[1])
+            m=cv2.resize(m,None,fx=f,fy=f,interpolation=cv2.INTER_AREA); c[45:45+m.shape[0],5:5+m.shape[1]]=(255-m*255)[:,:,None].astype(np.uint8)
+            cv2.putText(c,f'{kind[0]}{i} n={len(p)}',(5,20),0,.6,(0,0,200),2); cv2.putText(c,str(p[0]['name'] or '?'),(5,40),0,.55,(150,90,0),1); cv2.rectangle(c,(0,0),(189,189),(210,)*3,1); cells.append(c)
+    while len(cells)%9: cells.append(np.full((190,190,3),255,np.uint8))
+    cv2.imwrite(path,np.vstack([np.hstack(cells[i:i+9]) for i in range(0,len(cells),9)]))
+
+def run():
+    ink,geo=load(); d,s=cut(ink,geo); P=dict(tab=piles(d),staff=piles(s)); named(P); loose(ink,P['staff']); shapes(P['staff']); library(P); sheet(P,work('piles.png')); return ink,geo,P
+if __name__=='__main__':
+    ink,geo,P=run()
+    for kind,ps in P.items():
+        print(kind,sum(map(len,ps)),'symbols in',len(ps),'piles')
+        for i,p in enumerate(ps): print(f"  {kind[0]}{i} n={len(p)} {p[0]['name'] or '?'} size {p[0]['w']}x{p[0]['h']} at",[(p_['sys']+1,int(p_['cx']),int(p_['cy'])) for p_ in p[:4]])
