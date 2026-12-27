@@ -1,0 +1,9 @@
+[project]
+name = "score-digitizer"
+version = "0.1.0"
+description = "把拍下来的吉他谱变成保留原貌、可以播放的矢量谱"
+requires-python = ">=3.13"
+dependencies = ["numpy==2.5.5", "opencv-python-headless==5.1.0.95", "potracer==0.0.4", "scipy==1.18.1"]
+
+[tool.uv]
+package = false

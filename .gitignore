@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.DS_Store
+build/
+# 原书照片和整首的音符（原谱有版权）只留在本机
+scores/*/photo.*
+scores/*/bars.json
+scores/*/accepted.json
+.ruff_cache/
+dist/
+scores/*/accepted.png
