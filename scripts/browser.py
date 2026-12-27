@@ -18,6 +18,6 @@ def run(script,args,hold,timeout=30):
         def log_message(*a): pass
     done=threading.Event(); srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),H); threading.Thread(target=srv.serve_forever,daemon=True).start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-        try: subprocess.run([CHROME,'--headless=new','--autoplay-policy=no-user-gesture-required','--user-data-dir='+d,*args,f'http://127.0.0.1:{srv.server_port}/'],timeout=timeout,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try: subprocess.run([CHROME,'--headless=new','--autoplay-policy=no-user-gesture-required','--disable-audio-output','--user-data-dir='+d,*args,f'http://127.0.0.1:{srv.server_port}/'],timeout=timeout,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         except subprocess.TimeoutExpired: print('Chrome timed out')
     return got

@@ -1,6 +1,6 @@
 /* Score player. Each page of a piece is a small data file that calls Score.add({...}); Score.mount(element) shows and plays them in order.
    Page data: w,h size of the drawing; staff,tab y of the lines per row; sx bar x -> drawing x; open,capo tuning; bpm;
-   ink (everything drawn once), lines (straight lines), shapes + places (templates and [shape,x,y]), play order of the bars, optional; bars (n notes: string.fret after g grace, l slurred, n harmonic; low strings of the bass voice, x, t times, len length in eighths if not 6, quiet times when all strings stop, row if not 3 bars to a row, a arpeggio, gx grace offset, start / first / end: repeat starts here, 1st ending starts here, repeat ends after this bar). */
+   ink (everything drawn once), lines (straight lines), shapes + places (templates and [shape,x,y]), play order of the bars, optional; bars (n notes: string.fret after g grace, l slurred, n harmonic, r harmonic of a stopped string; low strings of the bass voice, x, t times, len length in eighths if not 6, quiet times when all strings stop, row if not 3 bars to a row, a arpeggio, gx grace offset, start / first / end: repeat starts here, 1st ending starts here, repeat ends after this bar). */
 const Score=(()=>{
 const CSS=`
 :root{--paper:#fbf7ee;--ink:#1d1a17;--hi:#c4512d}
@@ -21,11 +21,11 @@ function build(M,OPEN,CAPO){ // bars -> notes; b = time in eighths from the firs
   const ev=[];let at=0;M.forEach((m,mi)=>{const from=at;at+=m.len||6;m.n.forEach((slot,p)=>{
   const t=slot.split(' ').filter(Boolean),arp=t.length>1&&p===m.a-1;
   const grace=t.some(q=>q[0]==='g');
-  t.forEach(q=>{let k='';if(/[ghln]/.test(q[0])){k=q[0];q=q.slice(1)}
+  t.forEach(q=>{let k='';if(/[ghlnr]/.test(q[0])){k=q[0];q=q.slice(1)}
     const s=+q[0],f=+q.slice(2);let b=from+(m.t?m.t[p]:p);
     if(k==='l'&&grace)b+=.25;
     if(arp)b+=(5-s)*.1;
-    ev.push({b,s,f,k,m:mi,p,low:(m.low?.[p]||'').split(' ').includes(s+''),midi:OPEN[s]+(k==='n'?{5:24,7:19,12:12,4:28,9:28}[f]:f)+CAPO,v:k==='l'?.55:k==='g'?.6:s>=5?.85:.8})})});(m.quiet||[]).forEach(t=>ev.push({b:from+t,s:0,k:'x',m:mi,p:0}))});
+    ev.push({b,s,f,k,m:mi,p,low:(m.low?.[p]||'').split(' ').includes(s+''),midi:OPEN[s]+(k==='n'?{5:24,7:19,12:12,4:28,9:28}[f]:k==='r'?f+12:f)+CAPO,v:k==='l'?.55:k==='g'?.6:s>=5?.85:.8})})});(m.quiet||[]).forEach(t=>ev.push({b:from+t,s:0,k:'x',m:mi,p:0}))});
   return ev.sort((a,b)=>a.b-b.b)}
 /*END*/
 const NOTES={},sounds=o=>Object.assign(NOTES,o);         // midi number -> recorded note (mp3, base64), see guitar.js

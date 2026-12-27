@@ -6,7 +6,7 @@ from page import DIST,PAGE,PIECE,WORK,copy_player,piece_pages
 copy_player()                 # the pages may have been built with an older one
 js=(DIST/'player.js').read_text()+''.join((DIST/f'{n}.js').read_text() for n in piece_pages())+'console.log(JSON.stringify(Score.sequence(Score.pages)))'
 q=json.loads(subprocess.run(['node','-'],input=js,stdout=subprocess.PIPE,check=True,text=True).stdout)
-midi.write(DIST/f'{PIECE}.mid',q['notes'],q['len'],PAGE['bpm']); print(len(q['order']),'bars played,',len(q['notes']),'notes; order',[i+1 for i in q['order']])
+midi.write(DIST/f'{PIECE}.mid',q['notes'],q['len'],PAGE['bpm'],PAGE.get('time','6/8'),PAGE.get('sharps',1)); print(len(q['order']),'bars played,',len(q['notes']),'notes; order',[i+1 for i in q['order']])
 h=re.sub(r'<script src="([^"]+)"></script>',lambda m:'<script>'+(DIST/m[1]).read_text().replace('</script','<\\/script')+'</script>',(DIST/f'{PIECE}.html').read_text())
 f=DIST/f'{PIECE}（单文件）.html'; f.write_text(h); print('written to',f)
 got=browser.run("""onerror=e=>fetch('/result?ERR '+e);player.render().then(b=>{const L=b.getChannelData(0),R=b.getChannelData(1),o=new Float32Array(2*L.length);for(let i=0;i<L.length;i++){o[2*i]=L[i];o[2*i+1]=R[i]}return fetch('/audio',{method:'POST',body:o})}).catch(e=>fetch('/result?ERR '+e))""",[f'--screenshot={WORK/"export.png"}'],50,60)
