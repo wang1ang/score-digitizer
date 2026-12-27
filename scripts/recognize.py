@@ -81,9 +81,11 @@ for q,s in enumerate(geo['systems']):
         hs=sorted([h for h in H if a<h['x']<b and h['k']!='grace']+[dict(x=i['cx'],y=i['cy'],p=99,k='rest',d=REST[i['name']]) for i in S if i['name'] in REST and a<i['cx']<b],key=lambda h:h['x']); gr=[h for h in H if a<h['x']<b and h['k']=='grace']
         for h in gr: length(h)
         cols=[]
+        def own_up(h): return [v['x'] for v in s['stems'] if h['k']!='rest' and abs(v['x']-h['x']-gap*.5)<gap*.3 and v['t']-gap*.6<h['y']<v['u']+gap*.6 and h['y']-v['t']>gap*.8]
+        def apart(h,o): a,b=own_up(h),own_up(o); return bool(a and b) and abs(np.mean(a)-np.mean(b))>gap*.6      # each has its own upward stem: one after the other, however close
         for h in hs:
             # neighbours in pitch stand side by side
-            if cols and h['x']-cols[-1][0]['x']<gap*(1.35 if any(abs(g['p']-o['p'])==1 and abs(g['x']-h['x'])<gap*.4 for o in cols[-1] for g in hs) else .95): cols[-1].append(h)
+            if cols and not any(apart(h,o) for o in cols[-1]) and h['x']-cols[-1][0]['x']<gap*(1.35 if any(abs(g['p']-o['p'])==1 and abs(g['x']-h['x'])<gap*.4 for o in cols[-1] for g in hs) else .95): cols[-1].append(h)
             else: cols.append([h])
         acc={}
         for h in sorted(hs+gr,key=lambda h:h['x']):
@@ -115,6 +117,8 @@ for q,s in enumerate(geo['systems']):
                 active+= [tick(t+v) for v in d]; ends[id(h)]=tick(t+max(d)); still=max(still,tick(t+max(d)))
             col[t]=c
         TM=sorted({*range(size),*col}); NT=len(TM); slots=[col.get(v) or None for v in TM]; xs=[float(np.median([h['x'] for h in c])) if c else None for c in slots]
+        end=max((ends[id(h)] for h in cols[-1] if id(h) in ends),default=size)
+        if abs(end-size)>.01 and max(active)==size: warn('bar',n,'the last note ends at',end,'eighths, not',size)
         if max(active)!=size: warn('bar',n,'adds up to',max(active),'eighths, not',size)
         # TAB numbers go to the column they stand under
         tb=[i for i in T if a<i['cx']<b and i['name'] and i['name'].isdigit()]
