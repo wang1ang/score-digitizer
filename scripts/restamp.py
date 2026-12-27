@@ -1,6 +1,6 @@
 """Second look for the page: every named symbol replaced by the average of its own pile. Writes restamp.json (paths)."""
 import cv2,json,numpy as np,potrace
-from page import work
+from page import PAGE,work
 import symbols,slurs
 from scipy.optimize import minimize
 from vectorize import trace_all
@@ -73,13 +73,23 @@ def place(o,x,y,flip=False):
 def lift(i):
     """take one printed symbol out of what is left to trace"""
     rest[i['y']:i['y']+i['h'],i['x']:i['x']+i['w']]&=1-i['img']
+def give_back(i,x,y,gap):
+    """a slur that touched a head was taken out with it: put back the long thin part"""
+    m=i['img'].copy(); cv2.ellipse(m,(int(round(x-i['x'])),int(round(y-i['y']))),(int(gap*.72),int(gap*.6)),-25,0,360,0,-1); n,l,s,_=cv2.connectedComponentsWithStats(m)
+    for k in range(1,n):
+        if s[k,2]>gap*.7 and s[k,3]<s[k,2] and s[k,4]>gap*4: rest[i['y']:i['y']+i['h'],i['x']:i['x']+i['w']]|=(l==k).astype(np.uint8)
 def locate(i,m):
     """where the template fits best on one printed symbol"""
     A=np.pad(i['img'],14).astype(np.float32); t=m.astype(np.float32)
     H=max(A.shape[0],t.shape[0]); W=max(A.shape[1],t.shape[1]); B=np.zeros((H,W),np.float32); B[:A.shape[0],:A.shape[1]]=A
     c=cv2.matchTemplate(B,t,cv2.TM_CCORR); y,x=np.unravel_index(c.argmax(),c.shape)
     return i['x']-14+x+t.shape[1]/2,i['y']-14+y+t.shape[0]/2
-votes=Votes(ink,geo); sym=[];lines=[]; sysm=geo['systems']; looks={}; groups={}; best={}; heads=[]
+def whole_flat(i):
+    """the upright of a flat may have been lifted as a stem: take the sign as it was before that"""
+    L=sysm[i['sys']]['lines']; u=i['y']+i['h']+12; t=int(u-12-(L[4]-L[0])/4*2.85); a,b=i['x']-8,i['x']+i['w']+2; w=votes.before[t:u,a:b]
+    own=np.zeros_like(w); y,x=i['y']-t,8; k=max(0,-y); own[y+k:y+i['h'],x:x+i['w']]=i['img'][k:]; n,l,s,_=cv2.connectedComponentsWithStats(w)
+    c=max(range(1,n),key=lambda c:(own&(l==c)).sum()); x,y,W,H=s[c,:4]; i.update(x=int(a+x),y=int(t+y),w=int(W),h=int(H),img=(l==c)[y:y+H,x:x+W].astype(np.uint8))
+votes=Votes(ink,geo); sym=[];lines=[]; sysm=geo['systems']; looks={}; groups={}; best={}; heads=[]; looks_of={}
 for kind,ps in P.items():
     for p in ps:
         n=p[0]['name']
@@ -93,12 +103,14 @@ def fermata(p):
     m=np.pad(np.mean([cv2.resize(m.astype(np.float32),(w,h),interpolation=cv2.INTER_AREA) for m in up],0),6); return outline((m+m[:,::-1])/2),[down(i) for i in p]
 head=None; count=0; hoff=None; graces=[]
 for (kind,n,size),p in groups.items():
+    if n=='flat':
+        for i in p: whole_flat(i)
     o=ellipse(symbols.mean(p)) if n in('head','grace') else outline(symbols.mean(best[kind,n,size] if n in ('H','P') else [i for i in p if len(p)>3 or i['w']>.82*max(j['w'] for j in p)]))   # a damaged letter takes the look of the good ones; of two or three prints, one squeezed by the fold does not count
     if size and (kind,n,'') in groups:                               # grace-note number: the same digit, smaller; its own prints are too few to see past the string
         big=symbols.mean(groups[kind,n,'']); small=[i['h'] for (k_,_,z),g in groups.items() if k_=='tab' and z for i in g]
         o=outline(cv2.resize(big,None,fx=(f:=np.median(small)/np.median([i['h'] for i in groups[kind,n,'']])),fy=f,interpolation=cv2.INTER_AREA))
     pos=[locate(i,o[0]) for i in p]
-    if n in('half','whole','sharp','H','P','clef') and len(p)>1:             # fill the cuts of one print from the others
+    if n in('half','whole','sharp','flat','H','P','clef') and len(p)>1:             # fill the cuts of one print from the others
         hh,ww=o[0].shape; box=(-(ww//2)-8,-(hh//2)-8,ww//2+8,hh//2+8); Q=[]
         for i,(x,y) in zip(p,pos):
             oth=ink.copy(); oth[i['y']:i['y']+i['h'],i['x']:i['x']+i['w']]&=1-i['img']; L=sysm[i['sys']]['lines']; gap=(L[4]-L[0])/4
@@ -108,6 +120,7 @@ for (kind,n,size),p in groups.items():
         m,sh,miss,dark=votes.merge(Q); pos=[(round(x)-a,round(y)-b) for (x,y),(a,b) in zip(pos,sh)]; o=oval_ring(m,(-box[0],-box[1]),votes.seen,OVAL) if n=='half' else outline(m,(-box[0],-box[1]))
         print(f'  {n}: prints disagree {np.mean(miss):.0%} (worst {max(miss):.0%}), hidden in all of them {dark:.0%}'); looks[n]=m
     if n=='head': head=o
+    looks_of[n]=o
     if kind=='tab':                                                  # same height above every string
         ref=[sysm[i['sys']]['lines'][4+i['line']] for i in p]; off=np.median([y-r for (_,y),r in zip(pos,ref)]); pos=[(x,r+off) for (x,_),r in zip(pos,ref)]
     elif n=='clef':                                                  # same place on every staff
@@ -122,7 +135,11 @@ for (kind,n,size),p in groups.items():
         if n!='grace': heads+=[(i['sys'],x,y-off+(hoff if hoff is not None else off)) for (x,y),i in zip(pos,p)]
     for i,(x,y) in zip(p,pos):
         lift(i); sym.append(place(o,x,y)); count+=1
+        if n in('head','half'): L=sysm[i['sys']]['lines']; give_back(i,x,y,(L[4]-L[0])/4)
     print(f'  {kind} {n} {size} x{len(p)}')
+letters=PAGE['vectorize'].get('letters',[])      # letters that ran into each other or into a line: [row, letter, x, y], drawn with the look of the others
+for q,n,x,y in letters:
+    a,b=looks_of[n][0].shape; rest[int(y-a/2-8):int(y+a/2+8),int(x-b/2-6):int(x+b/2+6)]=0; sym.append(place(looks_of[n],x,y)); count+=1
 bows=[i for ps in P['staff'] for i in ps if i['name']=='fermata']; nats=[i for ps in P['staff'] for i in ps if i['name']=='natural']
 if bows:
     o,turned=fermata(bows)
@@ -139,6 +156,7 @@ for q,x,y in hidden:
 old=[]; want=[]
 for q,s in enumerate(sysm):
     L=s['lines']; T=L[5:]; bottom=int(T[0]-(T[5]-T[0])/5*.6); gap=(L[4]-L[0])/4; led=ink&(1-symbols.strip_ledgers(ink,s,bottom)); led[:int(L[0]-4*gap)]=0; led[bottom:]=0
+    Y=np.arange(len(ink)); led[np.min([abs(Y-L[4]-k*gap) for k in(*range(-10,-4),*range(1,7))],0)>gap*.16]=0      # a flat stretch of a slur is as thin, but not where ledger lines are
     st=cv2.connectedComponentsWithStats(led)[2][1:]; old+=[w for x,y,w,h,a in st if w>gap*1.4]
     for sq,x,y in heads:
         if sq!=q: continue
@@ -149,8 +167,17 @@ half=float(np.median(old))/2; got=[]
 for x,Y in want:
     if any(abs(x-u)<gap*.4 and abs(Y-v)<2 for u,v in got): continue     # shared by a chord
     got.append((x,Y)); lines.append(f'M{(x-half)*S:.2f} {(Y-2)*S:.2f}H{(x+half)*S:.2f}V{(Y+3)*S:.2f}H{(x-half)*S:.2f}Z'); view[int(Y-2):int(Y+3),int(x-half):int(x+half)]=1
+n_,l,s_,c_=cv2.connectedComponentsWithStats(rest)
+for i in range(1,n_):                                                # a printed one that ran at a slant: drawn above, so its trace goes
+    x,y,w,h=s_[i,:4]
+    if gap*.8<w<half*2.2 and h<gap*.25 and any(abs(c_[i][0]-u)<gap*.3 and abs(c_[i][1]-v)<gap*.2 for u,v in got): rest[l==i]=0
+for q,x,y in graces:                                                 # a grace note's are shorter; only where the page shows one
+    L=sysm[q]['lines']; gap=(L[4]-L[0])/4; a,b=int(x-gap*.5),int(x+gap*.5)
+    for Y in [L[0]-k*gap for k in range(1,6) if y<L[0]-k*gap+gap*.3]+[L[4]+k*gap for k in range(1,6) if y>L[4]+k*gap-gap*.3]:
+        if any(u-half<x<u+half and abs(Y-v)<3 for u,v in got) or ink[int(Y-5):int(Y+6),a:b].any(0).mean()<.8: continue
+        rest[int(Y-4):int(Y+5),a-6:int(x)]=0; lines.append(f'M{a*S:.2f} {(Y-2)*S:.2f}H{b*S:.2f}V{(Y+3)*S:.2f}H{a*S:.2f}Z'); view[int(Y-2):int(Y+3),a:b]=1; print(f'  ledger line of a grace note {x:.0f},{Y:.0f}')
 # slurs and ties: smooth arcs
-arcs=slurs.fit(rest,ink,geo)
+arcs=slurs.fit(rest,ink,geo,heads,graces,[(x-half,x+half,Y) for x,Y in got],[(i['sys'],i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name'] in('S','H','P')]+[(q,x,y) for q,n,x,y in letters if n!='L'])
 for v,x,y,m,thin in arcs:
     u,b=slurs.control(v); f=lambda p:f'{p[0]*S:.2f} {p[1]*S:.2f}'
     arc.append(f'M{f(u[0])}C{f(u[1])} {f(u[2])} {f(u[3])}L{f(b[3])}C{f(b[2])} {f(b[1])} {f(b[0])}Z')

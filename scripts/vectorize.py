@@ -371,6 +371,7 @@ if __name__=='__main__':
     c=ink[y0:y1,x0:x1]
     # for recognize.py: symbols with every straight line lifted out, plus where those lines were (same pixel grid)
     cv2.imwrite(work('symbols.png'),255-c*255)
+    cv2.imwrite(work('gray.png'),f[y0:y1,x0:x1])          # the photo itself on the same grid, staff lines and all
     json.dump(dict(systems=GEOM,px=k,left=xL-x0),open(work('geometry.json'),'w'))
     lines=[]
     d=trace_all(c)
