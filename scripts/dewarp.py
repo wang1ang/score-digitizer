@@ -24,6 +24,9 @@ for side in ('gutter','gutter_right'):                # the facing page shows be
 # right limit: the spine (the page bends into it), or the last bar lines when the spine is on the left
 BENT='spine' in P; sp=np.array(P['spine' if BENT else 'right_edge'],float)
 XR=through(sp) if EXACT and not BENT else np.poly1d(np.polyfit(sp[:,1],sp[:,0],1 if BENT else 2))
+AUTO='right' if P.get('bend')=='auto' else 'left' if 'head' in P else None      # the side that bends into the spine, worked out from the staff lines
+HEAD=P.get('head')                                   # spine on the left hides the start of the rows: take it from this page of the piece
+NEAR=250 if AUTO else 150
 seeds=P['seeds']  # x, y of top line, line spacing, number of lines
 def score(x,t,s,n,sl):
     xs=np.arange(-10,11,2)+x; r=0
@@ -40,8 +43,8 @@ for i_,(x0,t0,s0,n) in enumerate(seeds):
     for d in (6,-6):
         t,s=best[1:]; hist=[(x0,t,s)]; x=x0+d
         while True:
-            quick=d>0 and 'bend' in P and x>XR(t)-150            # the lines turn quickly just before the spine
-            lim=XR(t)-(14 if BENT else 3 if quick else 8) if d>0 else XL(t)+8
+            quick=x>XR(t)-NEAR if d>0 and 'bend' in P else AUTO=='left' and d<0 and x<XL(t)+NEAR            # the lines turn quickly just before the spine
+            lim=XR(t)-(14 if BENT else 3 if quick else 8) if d>0 else XL(t)+(3 if quick else 8)
             if d>0 and stop: lim=stop-8
             if (x>lim if d>0 else x<lim): break
             h=hist[-5 if quick else -14:]
@@ -51,26 +54,67 @@ for i_,(x0,t0,s0,n) in enumerate(seeds):
             t=c[1] if quick else .4*tp+.6*c[1]; s=.7*s+.3*c[2]; hist.append((x,t,s)); pts[x]=(t,s); x+=d
     xs=np.array(sorted(pts)); T=np.array([pts[x][0] for x in xs]); S=np.array([pts[x][1] for x in xs])
     from scipy.interpolate import UnivariateSpline
-    ft=UnivariateSpline(xs,T,k=3,s=len(xs)*(.15 if 'bend' in P else .4)); fs=UnivariateSpline(xs,S,k=3,s=len(xs)*.05)
+    ft=UnivariateSpline(xs,T,k=3,s=len(xs)*(.15 if 'bend' in P or AUTO else .4)); fs=UnivariateSpline(xs,S,k=3,s=len(xs)*.05)
     print(n,xs[0],xs[-1],round(float(ft(xs[0]))),round(float(ft(xs[-1]))),S.min().round(1),S.max().round(1))
     for k in range(n):
         rows.append((ft,fs,k,xs[0],xs[-1],n))
         for x in range(int(xs[0]),int(xs[-1]),3): cv2.circle(dbg,(x,int(ft(x)+k*fs(x))),1,(0,0,255),-1)
 cv2.imwrite(work('dbg.jpg'),cv2.resize(dbg,None,fx=.5,fy=.5,interpolation=cv2.INTER_AREA))
 # horizontal unroll near the spine: local scale vs distance to spine
-sc=PchipInterpolator(*zip(*P.get('bend',[[0,.33],[20,.38],[63,.54],[148,.77],[258,.93],[420,1],[3000,1]] if BENT else [[0,1],[3000,1]])))
+FOCAL=P.get('focal',26)/24*min(g.shape)               # photo pixels; 26 mm = the main camera of an iPhone
+def lie():                                            # how squeezed the page is at each distance from the spine
+    """Paper that lies lower is further from the camera, so the rows at the top and bottom of the page come closer together."""
+    t=np.arange(0,2300,2.); left=AUTO=='left'; Y=[]
+    for ft,fs,k,a,b,n in rows:
+        e=XL(ft(a)) if left else XR(ft(b)); w=(XR(ft(b))-XL(ft(a)))/2500; x=np.clip(e+t*w if left else e-t*w,a,b); Y.append(ft(x)+k*fs(x))
+    s=np.mean(Y[-11:],0)-np.mean(Y[:11],0); m=(t>900)&(t<2100); far=np.polyval(np.polyfit(t[m],s[m],1),t)
+    ok=t>=4; knots=[12,25,45,80,130,220,400,800,1500]
+    from scipy.interpolate import LSQUnivariateSpline
+    z=LSQUnivariateSpline(t[ok],(s/far-1)[ok],knots,k=3); at=np.array([4,8,14,22,32,45,65,90,130,190,280,400,600,900])
+    y=np.mean([ft(1500) for ft,*_ in rows]); side=np.abs((XL(y)+at if left else XR(y)-at)-g.shape[1]/2)/FOCAL      # seen from the side: the slope away from the camera looks shorter still
+    p=np.maximum(z(at,1)*FOCAL,0); lean=np.arctan2(p*(1+z(at)),1+p*side); v=(1+z(at))*np.cos(lean)-side*np.sin(lean)
+    v=np.minimum(np.minimum.accumulate(v[::-1])[::-1],1); print('squeeze',list(zip(at.tolist(),v.round(2).tolist())))
+    return [(0,v[0]*.97)]+list(zip(at.tolist(),v.tolist()))+[(1200,1),(3000,1)]
+sc=PchipInterpolator(*zip(*(lie() if AUTO else P.get('bend',[[0,.33],[20,.38],[63,.54],[148,.77],[258,.93],[420,1],[3000,1]] if BENT else [[0,1],[3000,1]]))))
 dist=np.linspace(0,2600,2601); arc=np.concatenate([[0],np.cumsum(1/sc(dist[:-1]+.5))])
+SP=28.; R=2                                          # units per line gap, supersampling
+if HEAD:
+    import os; there=os.path.join(os.path.dirname(os.path.dirname(work('x'))),HEAD); hg=json.load(open(there+'/geo.json')); hf=cv2.imread(there+'/flat.png',0)
+hidden=[0.]*len(seeds)                               # per staff or TAB: line gaps of its start that are out of sight
+def hide():
+    """The key signature must land where the page with the full row start has it."""
+    u=np.arange(4.9,7.9,1/14); H=[]
+    for q in range(0,len(seeds),2):
+        ft,fs,k,a,b,n=rows[11*(q//2)]; hv=hg['V'][11*min(q//2,1)]; v=np.arange(-2.5,5,1/14)
+        ref=cv2.remap(hf.astype(np.float32),((u*SP-hg['u0'])*R)[None].repeat(len(v),0).astype(np.float32),((hv+v*SP-hg['v0'])*R)[:,None].repeat(len(u),1).astype(np.float32),1); ref=cv2.GaussianBlur(ref,(0,0),1.5)
+        r=[]
+        for h in np.arange(0,5,.05):
+            y=ft(a); xl,xr=XL(y),XR(y); f=(xr-xl)/2500; x=xl+f*np.interp((u-h)/(P['width']-h)*np.interp(2500,dist,arc),arc,dist)
+            my=ft(np.maximum(x,a))[None]+v[:,None]*fs(np.maximum(x,a))[None]; c=cv2.remap(norm.astype(np.float32),x[None].repeat(len(v),0).astype(np.float32),my.astype(np.float32),1)
+            c=cv2.GaussianBlur(c,(0,0),1.5); r.append(np.corrcoef(c.ravel(),ref.ravel())[0,1] if u[0]>h else -1)
+        H.append((np.arange(0,5,.05)[int(np.argmax(r))],max(r)))
+    h=np.array([x[0] for x in H]); w=np.array([x[1] for x in H]); q=np.arange(len(h)); print('hidden',h.round(2),'match',w.round(2))
+    good=w>.6; p=np.polyfit(q[good],h[good],min(2,good.sum()-1)) if good.any() else [0]
+    good&=np.abs(np.polyval(p,q)-h)<.5; h=np.where(good,h,np.polyval(p,q)); return [float(x) for x in np.repeat(h,2)]
+if HEAD: hidden=hide()
+def sunk(j):                                         # how much is out of sight grows steadily down the page, also from line to line
+    if len(hidden)<4 or not HEAD: return hidden[j//11*2]
+    y=lambda i:float(rows[i][0](1500)); at=[y(11*q+2) for q in range(len(hidden)//2)]; h=hidden[::2]; v=y(j)
+    if v<=at[0]: return h[0]+(v-at[0])*(h[1]-h[0])/(at[1]-at[0])
+    if v>=at[-1]: return h[-1]+(v-at[-1])*(h[-1]-h[-2])/(at[-1]-at[-2])
+    return float(PchipInterpolator(at,h)(v))
 def curve(U,row,Wd):
-    ft,fs,k,a,b,n=row; y=ft(1500)
+    ft,fs,k,a,b,n=row; y=ft(1500); h=sunk([i for i,r in enumerate(rows) if r is row][0])
     for _ in range(4):
         xl,xr=XL(y),XR(y); w=(xr-xl)
         f=w/2500; L=np.interp(w/f,dist,arc)
         x=xr-f*np.interp((1-U)*L,arc,dist); 
-        x=np.where(U<0,xl+U*w,np.where(U>1,xr+(U-1)*w,x))
+        if AUTO=='left': W_=P['width']; x=xl+f*np.interp((U*W_-h)/(W_-h)*L,arc,dist)
+        x=np.where(U*(P['width'] if h else 1)<h,xl+(U-(h/P['width'] if h else 0))*w,np.where(U>1,xr+(U-1)*w,x))
         xc=np.clip(x,a,b)
         y=ft(xc)+k*fs(xc)+(x-xc)*(ft(np.clip(xc+1,a,b))-ft(np.clip(xc-1,a,b)))/2
     return x,y
-SP=28.; us=np.linspace(-.035,.997 if BENT else 1.035,260)
+us=np.linspace(-.035,.997 if BENT else 1.035,1000 if HEAD else 260)
 C=[curve(us,r,1) for r in rows]; mid=130
 def beyond(j):                                       # past the end of a short system the page goes on like the nearest full one
     full=[i for i in range(len(rows)) if not ENDS[i//11]]; i=min(full,key=lambda i:(abs(i//11-j//11),abs(i%11-j%11))); x,y=C[j]; b=rows[j][4]
@@ -90,18 +134,29 @@ for q in range(NS):
 V=np.array(V); print(V.round())
 X=np.array([c[0] for c in C]); Y=np.array([c[1] for c in C])
 # extrapolate above/below
-dT=V[11]-V[0]; m,mb=P.get('margins',[1.55,.9])    # above / below, in systems
-top=(V[0]-m*dT, X[0]+m*(X[0]-X[11]), Y[0]+m*(Y[0]-Y[11])*.98)
+one=NS==1; dT=V[10]*1.7 if one else V[11]-V[0]; m,mb=P.get('margins',[1.55,.9])    # above / below, in systems
+n11=10 if one else 11; m_=m*1.7 if one else m
+top=(V[0]-m*dT, X[0]+m_*(X[0]-X[n11]), Y[0]+m_*(Y[0]-Y[n11])*.98)
 dB=V[-1]-V[-11]
 bot=(V[-1]+mb*dB, X[-1]+mb*(X[-1]-X[-11]), Y[-1]+mb*(Y[-1]-Y[-11]))
 V2=np.concatenate([[top[0]],V,[bot[0]]]);X=np.vstack([top[1],X,bot[1]]);Y=np.vstack([top[2],Y,bot[2]])
 W=P['width']*SP if 'width' in P else 2394*SP/25.5*np.interp(2500,dist,arc)/2500      # width: staff length in line gaps
-R=2 # supersample
 uu=np.arange(us[0]*W,us[-1]*W,1/R)/W; vv=np.arange(V2[0]+20,V2[-1],1/R)
 mx=np.array([np.interp(uu,us,r) for r in X]); my=np.array([CubicSpline(us,r)(uu) for r in Y])
 mapx=PchipInterpolator(V2,mx,axis=0)(vv).astype(np.float32); mapy=PchipInterpolator(V2,my,axis=0)(vv).astype(np.float32)
 flat=cv2.remap(norm.astype(np.float32),mapx,mapy,cv2.INTER_CUBIC,borderValue=1)
+if AUTO=='right':                                     # the shadow of the spine runs down the page: level every column there by its own paper
+    from scipy.ndimage import percentile_filter
+    x0=int(((P['width']-14)*SP-us[0]*W)*R); part=flat[:,x0:]; small=cv2.resize(part,(part.shape[1]//4,part.shape[0]//16),interpolation=cv2.INTER_AREA)
+    paper=cv2.GaussianBlur(percentile_filter(small,70,size=(int(20*SP*R/16)|1,1)),(1,0+31),0); paper=cv2.resize(paper,(part.shape[1],part.shape[0]))
+    fade=np.clip(np.arange(part.shape[1])/(4*SP*R),0,1)[None]; flat[:,x0:]=np.minimum(part/np.maximum(paper/np.median(paper[:,:40])*fade+1-fade,.25),1.05)
 flat=np.clip(flat*235,0,255).astype(np.uint8)
+if HEAD:                                              # row starts from the other page: bracket, clef, key signature
+    e=int((7.5*SP-us[0]*W)*R); he=int((7.5*SP-hg['u0'])*R); n=min(e,he)
+    for q in range(NS):
+        a=[V[11*q]-3*SP,V[11*q]+7*SP,V[11*q+5]-1.2*SP,V[11*q+10]+1.5*SP]; p=hg['V'][11*min(q,1):]; b=[p[0]-3*SP,p[0]+7*SP,p[5]-1.2*SP,p[10]+1.5*SP]
+        a=[int(round((v-V2[0]-20)*R)) for v in a]; b=[int(round((v-hg['v0'])*R)) for v in b]
+        for i in range(3): flat[a[i]:a[i+1],e-n:e]=cv2.resize(hf[b[i]:b[i+1],he-n:he],(n,a[i+1]-a[i]),interpolation=cv2.INTER_LINEAR)
 cv2.imwrite(work('flat.png'),flat); print(flat.shape,W)
 ends=[None if e is None else float(np.mean([(e-XL(y))/(XR(y)-XL(y)) for y in (np.interp(e,*C[11*q]),np.interp(e,*C[11*q+10]))])*W) for q,e in enumerate(ENDS)]
 json.dump(dict(**({'ends':ends} if any(ENDS) else {}),W=W,u0=us[0]*W,v0=float(V2[0]+20),V=list(V),R=R),open(work('geo.json'),'w'))

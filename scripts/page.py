@@ -22,3 +22,4 @@ def piece_pages():
     q=[(json.loads(f.read_text()),f.parent.name) for f in (ROOT/'scores').glob('*/page.json')]
     return [n for _,n in sorted((p.get('part',1),n) for p,n in q if p.get('piece',p['title'])==PIECE)]
 HARM={12:12,7:19,5:24,4:28,9:28}      # harmonics: fret -> semitones above the open string
+def above(k,f): return HARM[f] if k=='n' else f+12 if k=='r' else f      # semitones above the open string: n = natural harmonic, r = harmonic of a stopped string (octave above it)

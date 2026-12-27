@@ -31,8 +31,9 @@ def one(n):
     d=ROOT/'scores'/n
     with tempfile.TemporaryDirectory() as t:
         top=Path(t)
-        for step in('dewarp','vectorize','recognize','restamp','build'):
-            r=subprocess.run([sys.executable,ROOT/'scripts'/f'{step}.py',n],capture_output=True,text=True,env={**os.environ,'SCORE_OUT':t})
+        head=json.loads((d/'page.json').read_text())['dewarp'].get('head')      # its row starts come from that page: flatten it first
+        for p,step in ([(head,'dewarp')] if head else [])+[(n,q) for q in('dewarp','vectorize','recognize','restamp','build')]:
+            r=subprocess.run([sys.executable,ROOT/'scripts'/f'{step}.py',p],capture_output=True,text=True,env={**os.environ,'SCORE_OUT':t})
             if r.returncode: return n,[f'{step} failed: '+(r.stdout+r.stderr).strip()[-300:]]
         want,got=json.loads((d/'accepted.json').read_text()),notes(top,n); bad=[] if len(want)==len(got) else [f'{len(got)} bars, was {len(want)}']
         for i,(w,g) in enumerate(zip(want,got),1): bad+=[f'bar {i} {k}: was {w.get(k)}, now {g.get(k)}' for k in KEYS if w.get(k)!=g.get(k)]
