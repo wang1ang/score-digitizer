@@ -1,6 +1,6 @@
 """Read the notes from the named piles: TAB, pitches and rhythm. Writes bars.json and compares with the hand-checked bars.json of the page, if there is one."""
 import cv2,json,numpy as np
-from page import PAGE,BARS,HARM,work          # HARM, harmonics: fret -> how far above the open string they sound
+from page import PAGE,BARS,HARM,above,work          # HARM, harmonics: fret -> how far above the open string they sound
 import symbols
 ink,geo,P=symbols.run(); px=geo['px']
 note=[]                                   # things a person should look at
@@ -42,6 +42,8 @@ for q,s in enumerate(geo['systems']):
             at=(i['cx'],i['cy'])
             if i['name']=='head' and (i['w']>head.shape[1]*1.25 or i['h']>head.shape[0]*1.12):      # a slur hangs on it: the middle of the symbol is not the middle of the head
                 f=heads_in(i,gap,L); at=f[0][:2] if len(f)==1 else at
+            if i['name']=='grace' and i['h']>gap*1.3: at=(i['cx'],i['y']+i['h']-gap*.36)      # stem and flag in one piece with the head: the head is at the foot
+            if i['name'][:4]=='diam' and i['h']>gap*2: at=(i['cx'],i['y']+i['h']-gap*.5)      # the same for a harmonic
             H.append(dict(x=at[0],y=at[1],k=i['name']))
         elif i['name'] is None:
             f=heads_in(i,gap,L); H+=[dict(x=x,y=y,k='head') for x,y,c in f]
@@ -68,7 +70,8 @@ for q,s in enumerate(geo['systems']):
             on=[(b,abs(far-np.interp(st['x'],[b['a'],b['e']],[b['ya'],b['ye']]))) for b in s['beams'] if b['a']-6<=st['x']<=b['e']+6]
             beam=any(d<b['t'] for b,d in on); inner=[b for b,d in on if b['t']<=d<gap*1.5] if beam else []
             y0,y1=(far,far+gap*1.6) if up else (far-gap*1.6,far)
-            flag=ink[int(y0):int(y1),int(st['x']+5):int(st['x']+gap*.75)].any(1).mean()>.6
+            flag=ink[int(y0):int(y1),int(st['x']+5):int(st['x']+gap*.75)].any(1).mean()>.45
+            if not flag and abs(far-h['y'])>gap*4: flag=any(ink[int(y_):int(y_+gap*1.6),int(st['x']+5):int(st['x']+gap*.75)].any(1).mean()>.9 for y_ in np.arange(*((far,h['y']-gap*2.6) if up else (h['y']+gap,far-gap*1.6)),gap*.2))      # a sign written into the stem makes it look longer
             v=(1/2**len(inner)) if beam or flag else 2
             if any(b['a']<i['cx']<b['e'] for b in inner for i in by('triplet')): v*=2/3
             out.append(v)
@@ -132,7 +135,7 @@ for q,s in enumerate(geo['systems']):
             g=[h for h in gr if abs(h['x']-i['cx'])<gap*.5]
             near=min((abs(v-i['cx']) for v in xs if v is not None),default=0)
             if not g and near>gap*.6 and any(j['line']==i['line'] and 0<j['cx']-i['cx']<gap*1.6 for j in tb): g=[None]; slid.add((i['line'],i['cx']))      # small notes melted into the chord on the staff: TAB still shows them
-            k=min((k for k in range(NT) if xs[k] is not None and (not g or xs[k]>i['cx'])),key=lambda k:abs(xs[k]-i['cx']))    # a grace note belongs to the next column
+            k=min([k for k in range(NT) if xs[k] is not None and (not g or xs[k]>i['cx'])] or [k for k in range(NT) if xs[k] is not None],key=lambda k:abs(xs[k]-i['cx']))    # a grace note belongs to the next column
             if not g and abs(xs[k]-i['cx'])>gap: warn('bar',n,'number without a note above, x',int(i['cx']))
             tab[k].append(['g' if g else '',i['line'],int(i['name']),i['cx']]); 
             if not g: tx[k].append(i['cx'])
@@ -155,6 +158,9 @@ for q,s in enumerate(geo['systems']):
             D=sorted((h for h in slots[k] or [] if h['k'][:4]=='diam'),key=lambda h:-h['y'])
             if D and tab[k]:
                 E_=sorted(tab[k],key=lambda e:-e[1])
+                if len(E_)==len(D) and all(abs(midi(h['n'])-(O[e[1]-1]+e[2]+24))<=2 and any(i['name']=='(' and i['line']==e[1] and 0<e[3]-i['cx']<gap*1.6 for i in T) for h,e in zip(D,E_)):      # number in brackets, head an octave above it: stopped there, touched 12 frets higher
+                    for h,e in zip(D,E_): e[0]='n' if HARM.get(e[2])==e[2]+12 else 'r'; h['n']=harm[h['p']]=spell(O[e[1]-1]+e[2]+24)
+                    continue
                 if len(E_)!=len(D) or any(e[2] not in HARM for e in E_): warn('bar',n,'harmonics do not match the TAB'); continue
                 for h,e in zip(D,E_): e[0]='n'; h['n']=harm[h['p']]=spell(O[e[1]-1]+HARM[e[2]]+12)
             else:
@@ -165,13 +171,16 @@ for q,s in enumerate(geo['systems']):
                 if was and was[0]>=start+TM[k]-1e-6 and midi(h['n'])!=midi(was[1]) and not any(midi(h['n'])==O[l-1]+f+12 for _,l,f,_ in tab[k]): h['n']=was[1]
                 tied[h['p']]=(start+ends[id(h)],h['n'])
         for k in range(NT):                # far from the staff the ledger lines are not evenly spaced: one step off is settled by the TAB
-            pl=[O[l-1]+(HARM[f] if g_=='n' else f)+12 for g_,l,f,_ in tab[k]]; hs=slots[k] or []; have=[midi(h['n']) for h in hs]
+            pl=[O[l-1]+above(g_,f)+12 for g_,l,f,_ in tab[k]]; hs=slots[k] or []; have=[midi(h['n']) for h in hs]
             lost=[v for v in pl if v not in have]; far=[h for h in hs if midi(h['n']) not in pl and not -5<=h['p']<=13]
             if len(lost)==len(far)==1 and 0<abs(lost[0]-midi(far[0]['n']))<=2: print('  bar',n,far[0]['n'],'on ledger lines, read as',spell(lost[0]),'from the TAB'); far[0]['n']=spell(lost[0])
+        for k in range(NT):                # a small head on short ledger lines sits a little high or low: one step off is settled by the TAB too
+            pl=[O[l-1]+f+12 for g_,l,f,_ in tab[k] if g_=='g']; hs=[h for h in gr if xs[k] and xs[k]==min((v for v in xs if v and v>h['x']),default=0)]
+            if len(pl)==len(hs)==1 and 0<abs(pl[0]-midi(hs[0]['n']))<=2 and hs[0]['err']>.15: print('  bar',n,'grace note',hs[0]['n'],'read as',spell(pl[0]),'from the TAB'); hs[0]['n']=spell(pl[0])
         out=[];st_=[]
         for k in range(NT):
             now=start+TM[k]; w=sorted([h['n'] for h in slots[k] or []]+[h['n'] for h in gr if xs[k] and xs[k]==min((v for v in xs if v and v>h['x']),default=0)]+[spell(O[l-1]+f+12) for g_,l,f,x_ in tab[k] if (l,x_) in slid],key=midi)
-            pl=sorted(O[l-1]+(HARM[f] if g_=='n' else f)+12 for g_,l,f,_ in tab[k]); keep=[]; rest=pl[:]
+            pl=sorted(O[l-1]+above(g_,f)+12 for g_,l,f,_ in tab[k]); keep=[]; rest=pl[:]
             for v in w:
                 if midi(v) in rest: rest.remove(midi(v)); keep.append(v)
                 elif TM[k]==0 and (n==1 or n in PAGE.get('tied',[])): print('  bar',n,v,'has no number: tied from the bar before')
@@ -187,7 +196,7 @@ for q,s in enumerate(geo['systems']):
         for k in range(NT):
             hk=(slots[k] or [])+[h for h in gr if xs[k] and xs[k]==min((v for v in xs if v and v>h['x']),default=0)]; r=set()
             for g_,l,f,_ in tab[k]:
-                own=[h for h in hk if midi(h['n'])==O[l-1]+(HARM[f] if g_=='n' else f)+12 and (h['k']=='grace')==(g_=='g')]; way=set().union(*(h.get('stem',set()) for h in own))
+                own=[h for h in hk if midi(h['n'])==O[l-1]+above(g_,f)+12 and (h['k']=='grace')==(g_=='g')]; way=set().union(*(h.get('stem',set()) for h in own))
                 if not way: print('  no stem of its own: bar',n,'at',round(TM[k],2),f'{l}.{f}'); way={'down'} if l>4 else {'up'}
                 if way=={'down'}: r.add(l)
             low.append(' '.join(map(str,sorted(r))))

@@ -6,7 +6,7 @@ from scipy.optimize import minimize
 from vectorize import trace_all
 from vote import Votes
 S=.2; UP=4                                    # drawing units per pixel; templates are traced enlarged for smooth edges
-KEEP={'ignore','arpeggio','natural','fermata'}; shapes=[]; arc=[]
+KEEP={'ignore','diamond2','arpeggio','natural','fermata'}; shapes=[]; arc=[]
 ink,geo,P=symbols.run(); hidden=json.load(open(work('bars.json')))['hidden_heads']
 rest=ink.copy(); view=np.zeros_like(ink)
 def outline(m,anchor=None):
@@ -89,27 +89,51 @@ def whole_flat(i):
     L=sysm[i['sys']]['lines']; u=i['y']+i['h']+12; t=int(u-12-(L[4]-L[0])/4*2.85); a,b=i['x']-8,i['x']+i['w']+2; w=votes.before[t:u,a:b]
     own=np.zeros_like(w); y,x=i['y']-t,8; k=max(0,-y); own[y+k:y+i['h'],x:x+i['w']]=i['img'][k:]; n,l,s,_=cv2.connectedComponentsWithStats(w)
     c=max(range(1,n),key=lambda c:(own&(l==c)).sum()); x,y,W,H=s[c,:4]; i.update(x=int(a+x),y=int(t+y),w=int(W),h=int(H),img=(l==c)[y:y+H,x:x+W].astype(np.uint8))
+def trim(i):
+    """cut off what is left of the string on both sides of a digit"""
+    m=i['img']; a,b=0,m.shape[1]; thin=lambda c:0<(k:=np.flatnonzero(m[:,c])).size<=11 and k[-1]-k[0]<13
+    while b-a>34 and thin(a): a+=1
+    while b-a>34 and thin(b-1): b-=1
+    return i if (a,b)==(0,m.shape[1]) or b-a<30 else {**i,'x':i['x']+a,'w':b-a,'img':m[:,a:b]}
 votes=Votes(ink,geo); sym=[];lines=[]; sysm=geo['systems']; looks={}; groups={}; best={}; heads=[]; looks_of={}
 for kind,ps in P.items():
     for p in ps:
         n=p[0]['name']
         if n is None or n in KEEP: continue
-        size='small' if kind=='tab' and (p[0]['h']<58 or p[0]['h']<62 and p[0]['w']<40) else ''
+        size='small' if kind=='tab' and not(p[0]['name']=='5' and p[0]['h']>53 and trim(p[0])['w']>=40) and (p[0]['h']<58 or p[0]['h']<62 and p[0]['w']<40) else ''
         groups.setdefault((kind,n,size),[]).extend(p); best.setdefault((kind,n,size),p)     # piles come largest first
 def fermata(p):
     """the bow of a fermata: all prints, upside-down ones turned, both halves alike"""
     down=lambda i:i['img'][:i['h']//3,i['w']//3:-(i['w']//3)].sum()<i['img'][-(i['h']//3):,i['w']//3:-(i['w']//3)].sum()
     up=[i['img'][::-1] if down(i) else i['img'] for i in p]; h,w=(int(np.median(v)) for v in zip(*(m.shape for m in up)))
     m=np.pad(np.mean([cv2.resize(m.astype(np.float32),(w,h),interpolation=cv2.INTER_AREA) for m in up],0),6); return outline((m+m[:,::-1])/2),[down(i) for i in p]
-head=None; count=0; hoff=None; graces=[]
+groups=dict(sorted(groups.items(),key=lambda g:g[0][1]=='grace'))      # full heads first
+def foot(i,gap):
+    """the head of a grace note that was printed in one piece with its stem, flag and slash: a small copy of the full head"""
+    h=int(gap*.95); m=i['img'][-h:]; o=small_head; x,y=locate(dict(img=m,x=i['x'],y=i['y']+i['h']-h),o[0]); return x,y
+head=None; count=0; hoff=None; graces=[]; small_head=None
 for (kind,n,size),p in groups.items():
+    if n=='grace':
+        gaps=[(sysm[i['sys']]['lines'][4]-sysm[i['sys']]['lines'][0])/4 for i in p]; tall=[(i,g) for i,g in zip(p,gaps) if i['h']>1.3*g]
+        if tall:
+            A,B,t=OVAL; k=.68; path=oval(A/2*k,B/2*k,t); z=np.zeros((90,90),np.uint8); cv2.ellipse(z,((44.5,44.5),(A*k,B*k),float(np.degrees(t))),1,-1); ys,xs=np.nonzero(z); small_head=z[ys.min():ys.max()+1,xs.min():xs.max()+1],path
+        for i,g in tall:
+            x,y=foot(i,g); L=sysm[i['sys']]['lines']; y=L[4]-round((L[4]-y)/g*2)*g/2+hoff*k; m=np.zeros_like(rest); cv2.ellipse(m,((x,y),(A*k+6,B*k+6),float(np.degrees(t))),1,-1); rest&=1-m
+            sym.append(place(small_head,x,y)); graces.append((i['sys'],x,y)); count+=1
+        if tall: print(f'  head only of {len(tall)} whole grace notes')
+        p=[i for i,g in zip(p,gaps) if i['h']<=1.3*g]
+        if not p: continue
     if n=='flat':
         for i in p: whole_flat(i)
     o=ellipse(symbols.mean(p)) if n in('head','grace') else outline(symbols.mean(best[kind,n,size] if n in ('H','P') else [i for i in p if len(p)>3 or i['w']>.82*max(j['w'] for j in p)]))   # a damaged letter takes the look of the good ones; of two or three prints, one squeezed by the fold does not count
     if size and (kind,n,'') in groups:                               # grace-note number: the same digit, smaller; its own prints are too few to see past the string
         big=symbols.mean(groups[kind,n,'']); small=[i['h'] for (k_,_,z),g in groups.items() if k_=='tab' and z for i in g]
         o=outline(cv2.resize(big,None,fx=(f:=np.median(small)/np.median([i['h'] for i in groups[kind,n,'']])),fy=f,interpolation=cv2.INTER_AREA))
-    pos=[locate(i,o[0]) for i in p]
+    if n=='5' and kind=='tab':                                       # the string runs along its strokes: cut off what sticks out, and a stroke broken by it in half of the prints still counts
+        q=[trim(i) for i in p]; big=[i for i in q if i['h']>57] or q
+        if not size: o=outline(np.minimum(1,symbols.mean(sorted(big,key=lambda i:-i['h']))*1.6))
+        pos=[locate(i,o[0]) for i in q]
+    else: pos=[locate(i,o[0]) for i in p]
     if n in('half','whole','sharp','flat','H','P','clef') and len(p)>1:             # fill the cuts of one print from the others
         hh,ww=o[0].shape; box=(-(ww//2)-8,-(hh//2)-8,ww//2+8,hh//2+8); Q=[]
         for i,(x,y) in zip(p,pos):
@@ -131,7 +155,7 @@ for (kind,n,size),p in groups.items():
             L=sysm[i['sys']]['lines']; g=(L[4]-L[0])/8; q.append((x,L[4]-round((L[4]-y)/g)*g))
         off=np.median([y-b for (_,y),(_,b) in zip(pos,q)]); pos=[(x,y+off) for x,y in q]
         if n=='head': hoff=off
-        if n=='grace': graces=[(i['sys'],x,y) for (x,y),i in zip(pos,p)]
+        if n=='grace': graces+=[(i['sys'],x,y) for (x,y),i in zip(pos,p)]
         if n!='grace': heads+=[(i['sys'],x,y-off+(hoff if hoff is not None else off)) for (x,y),i in zip(pos,p)]
     for i,(x,y) in zip(p,pos):
         lift(i); sym.append(place(o,x,y)); count+=1
@@ -162,7 +186,7 @@ for q,s in enumerate(sysm):
         if sq!=q: continue
         p=round((L[4]-y+hoff)/(gap/2)); ks=[k for k in range(1,6) if p<=-2*k]+[-4-k for k in range(1,6) if p>=8+2*k]
         want+=[(x,L[4]+k*gap) for k in ks]
-        if ks: a,b=int(x-gap*1.3),int(x+gap*1.3); rest[:,a:b]&=1-led[:,a:b]
+        if ks: a,b=int(x-gap*1.3),int(x+gap*1.3); r=slice(0,int(L[2])) if ks[0]<0 else slice(int(L[2]),None); rest[r,a:b]&=1-led[r,a:b]      # its own side of the staff only: a harmonic above keeps its lines
 half=float(np.median(old))/2; got=[]
 for x,Y in want:
     if any(abs(x-u)<gap*.4 and abs(Y-v)<2 for u,v in got): continue     # shared by a chord
@@ -198,10 +222,15 @@ for q,s in enumerate(sysm):
             small=any(q==g and abs(x-u)<gap*.6 and abs((v['u'] if up else v['t'])-w)<gap*.7 for g,u,w in graces)
             found.setdefault('grace flag' if small else 'flag',[]).append((q,x,end,up,gap))
 for n,F in found.items():
+    odd=set()
+    if len(F)>3:                                                     # something else beside a stem: two heads run together with their ties
+        g=F[0][4]; e=votes.merge([votes.patch(x,e,(-int(g*.45),-int(g*.2),int(g*1.15),int(g*(1.75 if n=='grace flag' else 3.1))),view*0,not up) for _,x,e,up,_ in F],9)[2]; odd={i for i,v in enumerate(e) if v>.6 and v>1.6*np.median(e)}
+        for i in odd: print(f'  not a {n}, left as traced: x {F[i][1]:.0f} y {F[i][2]:.0f}')
+    F=[f for i,f in enumerate(F) if i not in odd]
     gap=F[0][4]; oth=cv2.dilate(view,np.ones((3,3),np.uint8))
     for wide in(1.15,1.5):      # a wider look when the flag runs out of the frame
         box=(-int(gap*.45),-int(gap*.2),int(gap*wide),int(gap*(1.75 if n=='grace flag' else 3.1))); m,sh,miss,dark=votes.merge([votes.patch(x,e,box,oth,not up) for _,x,e,up,_ in F],9)
-        if not (m[:,-3:]>.5).any(): break
+        if not (m[:,-12:]>.5).any(): break
     print(f'  {n} x{len(F)}: prints disagree',' '.join(f'{v:.0%}' for v in miss),f', hidden in all {dark:.0%}'); looks[n]=m
     m=join(m,-box[0])
     o=outline(m,(-box[0],-box[1]))
@@ -212,13 +241,23 @@ np.savez(work('looks.npz'),**looks)
 # whatever is left (clef, slurs, flags, title) stays as traced; drop crumbs
 n_,l,st,_=cv2.connectedComponentsWithStats(rest); n0,l0,s0,_=cv2.connectedComponentsWithStats(ink); lut=np.ones(n_,np.uint8); lut[0]=0
 stems=[(v['x'],v['t'],v['u']) for s in sysm for v in s['stems']]
+right=max(b for s in sysm for b in s['bars'])      # a short last row ends earlier, words may stand beside it
 for i in range(1,n_):
     x,y,w,h,a=st[i]
     if w<18 and h>w and any(abs(x+w/2-u)<12 and t-9<y and y+h<b+9 for u,t,b in stems): lut[i]=0; continue      # leftover of a stem
     # the piece of stem between two heads of a chord (its head lies on it or beyond it; the leg of a P or H starts after the head): join it to its stem as one straight line
-    near=[(u,t,b) for u,t,b in stems if w<28 and h>w and abs(x+w/2-u)<12 and (0<=y-b<gap*1.2 and any(abs(X-u)<gap*.9 and y-gap*.2<Y<y+h+gap*1.3 for _,X,Y in heads) or 0<=t-y-h<gap*1.2 and any(abs(X-u)<gap*.9 and y-gap*1.3<Y<y+h+gap*.2 for _,X,Y in heads))]
+    near=[(u,t,b) for u,t,b in stems if w<28 and h>w and abs(x+w/2-u)<12 and (0<=y-b<gap*1.2 and any(abs(X-u)<gap*.9 and Y-b>gap*.6 and y-gap*.2<Y<y+h+gap*1.3 for _,X,Y in heads) or 0<=t-y-h<gap*1.2 and any(abs(X-u)<gap*.9 and t-Y>gap*.6 and y-gap*1.3<Y<y+h+gap*.2 for _,X,Y in heads))]
     if near:
         u,t,b=near[0]; lut[i]=0; y0,y1=(b-4,y+h+gap*.3) if y>=b else (y-gap*.3,t+4); lines.append(f'M{(u-3.5)*S:.2f} {y0*S:.2f}H{(u+3.5)*S:.2f}V{y1*S:.2f}H{(u-3.5)*S:.2f}Z'); print('  stem joined through a chord at x',int(u),'y',int(y0),int(y1)); continue
+    # a stem cut off from its head by a pale spot: straight on to the head (down on its left side, up on its right)
+    own=[(Y,1) for _,X,Y in heads if .4<(X-x-w/2)/gap<.8 and .3*gap<y-Y<1.4*gap]+[(Y,0) for _,X,Y in heads if .4<(x+w/2-X)/gap<.8 and .3*gap<Y-y-h<1.4*gap]
+    if own and w<18 and gap<h<5*gap:
+        Y,down=own[0]; u=x+w/2; lut[i]=0; y0,y1=(Y+6,y+h) if down else (y,Y-6); lines.append(f'M{(u-3.5)*S:.2f} {y0*S:.2f}H{(u+3.5)*S:.2f}V{y1*S:.2f}H{(u-3.5)*S:.2f}Z'); print('  stem joined to its head at x',int(u),'y',int(y0),int(y1)); continue
+    if any(max(abs(x-X),abs(x+w-X))<gap*.75 and max(abs(y-Y),abs(y+h-Y))<gap*.75 for _,X,Y in heads): lut[i]=0; continue      # rim of a head that was put a little higher or lower
+    if x>right+15 and any(s['lines'][0]-gap<y+h/2<s['lines'][10]+gap for s in sysm): lut[i]=0; continue      # edge of the next page
+    if x>right+15 and h>2*w and not any(j!=i and 0<x-st[j,0]-st[j,2]<gap*1.5 and st[j,1]<y+h and st[j,1]+st[j,3]>y for j in range(1,n_)): lut[i]=0; continue      # the same above and below the staves: an upright stroke with no word before it
+    if y>sysm[-1]['lines'][10]+gap and w>300 and w>12*h: lut[i]=0; continue      # edge of the paper
+    if a<150 and h<18 and x<650 and any(abs(y+h/2-e)<12 for s in sysm for e in s['lines'][5:]): lut[i]=0; continue      # the same on a string, before the first number
     if a<450 and h<18 and any(abs(y+h/2-e)<9 for s in sysm for e in s['lines'][:5]): lut[i]=0; continue      # a scrap of staff line
     if st[i,4]<150:
         y,x=np.argwhere(l[st[i,1]:st[i,1]+st[i,3],st[i,0]:st[i,0]+st[i,2]]==i)[0]; lut[i]=s0[l0[y+st[i,1],x+st[i,0]],4]==st[i,4]   # keep only if it was a separate mark before

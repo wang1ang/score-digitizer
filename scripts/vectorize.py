@@ -186,7 +186,7 @@ if __name__=='__main__':
             P=np.array(P,float)
             if len(P)<20: continue
             T_=np.median(P[:,2]); P=P[np.abs(P[:,2]-T_)<5]
-            if len(P)<15 or T_>34 or 10<=T_<20: continue      # 10-20 thick: a slur
+            if len(P)<15 or T_>37 or 10<=T_<20: continue      # 10-20 thick: a slur
             f1=np.polyfit(P[:,0],P[:,1],1); res=P[:,1]-np.polyval(f1,P[:,0]); f1=np.polyfit(P[np.abs(res)<5,0],P[np.abs(res)<5,1],1)
             if T_<10: 
                 if y+r0>L[0]-60: continue
@@ -249,8 +249,8 @@ if __name__=='__main__':
             short=onbeam and t_+r0>L[0]-20                 # inside the staff a short stem under a beam is real; above it it may be part of a sign
             if not bar and (t_+r0>L[5]-45 or u_-t_<(70 if grace else 48 if short else 60 if onbeam else 95) or np.percentile(e_,80)>(3 if short else 2.6) or abs(f1[0])>.05):
                 print('  not a stem (system,x,y,len,wobble,slant)',info); continue
-            hd=u_-t_>(L[4]-L[0])*.6 and max(Z[max(0,int(c_)-14):int(c_)+14,int(xm)-46:int(xm)-10].mean() for c_ in range(int(u_)-20,int(u_)+30,5))>.93      # a very high note: long, with a head at its foot
-            if not bar and not grace and not onbeam and not hd and u_+r0<L[0]-(L[4]-L[0])*.375: print('  above the staff, part of a sign',info); continue
+            head=max(Z[max(0,int(c_)-14):int(c_)+14,int(xm)-46:int(xm)-10].mean() for c_ in range(int(u_)-20,int(u_)+30,5))>.93      # a high note: a solid head at its foot
+            if not bar and not grace and not onbeam and not head and u_+r0<L[0]-(L[4]-L[0])*.375: print('  above the staff, part of a sign',info); continue
             if grace: print('  grace stem',info)
             xi=int(round(xm))
             if not bar:                                    # reach into the notehead
@@ -258,6 +258,42 @@ if __name__=='__main__':
                     if wide[u_,xi-6:xi+7].any(): u_+=1
                     if wide[t_-1,xi-6:xi+7].any(): t_-=1
             st.append(dict(x=xm,t=t_,u=u_,g=grace))
+        # a head all alone: next to the spine its stem can be too pale for ink, but the photo still shows a line at its side
+        solid=cv2.morphologyEx(Z,cv2.MORPH_OPEN,np.ones((34,34),np.uint8)); n_,l_,s_,_=cv2.connectedComponentsWithStats(solid); lone=[]
+        for i in range(1,n_):
+            x,y,w,h,_a=s_[i]
+            if not(42<w<85 and 40<h<75 and L[0]-250<y+r0<L[5]-130) or x<int(92*k) or x+w/2>(xR if BENT else XE[q])-60 or any(x-14<v_['x']<x+w+14 and v_['t']-60<y+h/2<v_['u']+60 for v_ in st) or any(b_['a']-14<x+w/2<b_['e']+14 and abs(np.polyval(b_['f'],x+w/2)-y-h/2)<45 for b_ in bm): continue
+            mates=[v_['x'] for v_ in st if not v_['g'] and x-14<v_['x']<x+w+14 and (0<=y+h/2-v_['u']<170 or 0<=v_['t']-y-h/2<170)]      # the other heads of its chord have a stem: it can only be the same one
+            for sg,xs in((-1,range(x+w-10,x+w+13)),(1,range(x-12,x+11))):
+                if mates: xs=[X_ for X_ in xs if min(abs(X_-o) for o in mates)<14]
+                if not len(xs): continue
+                rows=[r_ for r_ in(range(y+h//2-28,y+h//2-280,-1) if sg<0 else range(y+h//2+28,y+h//2+280)) if 0<=r_<len(Z)]
+                def seen(X_): return [min(int(b[r_+r0,X_-13]),int(b[r_+r0,X_+13]))-int(b[r_+r0,X_-2:X_+3].min())>14 or min(abs(r_+r0-y_) for y_ in L)<9 for r_ in rows]
+                def reach(X_):
+                    miss=0; far=0
+                    for j,v_ in enumerate(seen(X_)):
+                        miss=0 if v_ else miss+1
+                        if v_: far=j
+                        if miss>12: break
+                    return far
+                n_far,X_=max((reach(v_),-abs(v_-(xs[0]+xs[-1])/2),v_) for v_ in xs)[::2]
+                if n_far>=75: lone.append((n_far,sg,X_,y+h//2,rows[n_far]))
+            if lone and lone[-1][3]==y+h//2:
+                c_=max(o for o in lone if o[3]==y+h//2 and abs(o[2]-x-w/2)<w);
+                if any(abs(v_['x']-c_[2])<14 and v_['t']<max(c_[3],c_[4]) and v_['u']>min(c_[3],c_[4]) for v_ in st): continue      # the lower head of a chord: its stem is there already
+                own=min((v_ for v_ in st if not v_['g'] and abs(v_['x']-c_[2])<14 and (0<=c_[3]-v_['u']<170 or 0<=v_['t']-c_[3]<170)),key=lambda v_:min(abs(c_[3]-v_['u']),abs(c_[3]-v_['t'])),default=None)
+                if own: own['t'],own['u']=min(own['t'],int(c_[3])),max(own['u'],int(c_[3])); print('  stem runs on through its chord, system',q+1,'x',int(c_[2])); continue
+                ends=[int(np.polyval(b_['f'],c_[2])) for b_ in bm if b_['h'] and b_['a']-14<c_[2]<b_['e']+14]; ends=[v_ for v_ in ends if -30<c_[1]*(v_-c_[4])<120]      # it ends at a beam: on to the outermost one
+                if ends:                               # a second beam under it that was not found as one: the length of the note cannot be told
+                    lo,hi=sorted((int(ends[0]+c_[1]*-22) if len(ends)==1 else c_[4],int(c_[3]+c_[1]*45))); side=[max(map(len,''.join('#' if v_ else ' ' for v_ in Z[max(0,lo):hi,int(c_[2])+a_:int(c_[2])+a_+16].all(1)).split()),default=0) for a_ in(-30,14)]
+                    if len(ends)==1 and max(side)>=18: print('  pale stem at a beam that was not found, left as is, system',q+1,'x',int(c_[2])); continue
+                if ends: c_=(*c_[:4],max(ends,key=lambda v_:c_[1]*v_))
+                st.append(dict(x=float(c_[2]),t=min(c_[3],c_[4]),u=max(c_[3],c_[4]),g=False)); print('  pale stem, system',q+1,'x',int(c_[2]),'y',int(c_[3]+r0),'long',c_[0])
+        # a beam reaches the stem that ends just beside it
+        for b_ in bm:
+            for v_ in st:
+                for end,sg in(('a',-1),('e',1)):
+                    if b_['h'] and not v_['g'] and 14<=sg*(v_['x']-b_[end])<32 and min(abs(v_[z_]-np.polyval(b_['f'],v_['x'])) for z_ in 'tu')<60: print('  beam reaches its stem, system',q+1,'x',int(v_['x'])); b_[end]=int(v_['x'])
         st=[v_ for v_ in st if not(v_['g'] and any(o['g'] and o['t']<v_['t'] and abs(o['x']-v_['x'])<40 for o in st))]      # below a grace note: the side of its P or H
         # a faint stem that stops in white just short of a beam runs on to it
         for v_ in st:
@@ -276,8 +312,8 @@ if __name__=='__main__':
                 y_=v_[far]
                 if not any(abs(yc-v_['u' if far=='t' else 't'])<30 for yc in on) or any(abs(yc-y_)<30 for yc in on): continue
                 solid=cv2.morphologyEx(Z[max(0,y_-60):y_+200,xi-90:xi+91],cv2.MORPH_OPEN,np.ones((30,30),np.uint8)); c_=min(60,y_); near=solid[:,40:141].any(1)
-                if near[max(0,c_-12):c_+13].any(): continue
-                more=[d for d in range(13,100) if 0<=c_+sg*d<len(near) and near[c_+sg*d]]
+                if near[max(0,c_-4):c_+5].any(): continue
+                more=[d for d in range(5,100) if 0<=c_+sg*d<len(near) and near[c_+sg*d]]
                 if more: v_[far]=y_+sg*(more[0]+12); print('  stem runs on to its head, system',q+1,'x',xi)
         # the leg of a letter right under a head lines up with the stem above it, but has no head of its own
         def leg(v_):

@@ -51,7 +51,7 @@ def whole(ink,geo,s):
 
 def cut(ink,geo):
     digits=[];staff=[]; W=[whole(ink,geo,s) for s in geo['systems']]; hs=sum((w[5] for w in W),[])
-    tall=len(hs)>8 and np.median(hs)>.97      # digits as tall as the space between strings: no gap to cut along, so whole digits go to their string
+    tall=len(hs)>8 and (np.median(hs)>.97 or len(hs)<25)      # digits as tall as the space between strings: no gap to cut along (nor to be found with only a few digits), so whole digits go to their string
     if tall: shift=int(round(np.median(sum((w[4] for w in W),[]))))
     for q,s in enumerate(geo['systems']):
         L=s['lines']; T=L[5:]; g=(T[5]-T[0])/5; gap=(L[4]-L[0])/4; left=geo['left']
@@ -97,7 +97,7 @@ def named(all_piles):
         for p in ps[:]:
             ex=[(n,i) for k,n,x,y in N if k==kind for i in p if abs(i['cx']-x)<12 and abs(i['cy']-y)<12]; hit={n for n,_ in ex}
             for i in p: i['name']=max(ex,key=lambda e:2 if e[1] is i else overlap(i,e[1]))[0] if ex else None
-            if len(hit)>1: k=next(k for k,o in enumerate(ps) if o is p); ps[k:k+1]=sorted(([i for i in p if i['name']==n] for n in sorted(hit)),key=len,reverse=True)
+            if len(hit)>1: k=next(k for k,o in enumerate(ps) if o is p); ps[k:k+1]=sorted((g for g in ([i for i in p if i['name']==n] for n in sorted(hit)) if g),key=len,reverse=True)
 
 def loose(ink,ps):
     """a dot stands alone: a scrap with ink going on to its left and right is a piece of a slur"""
@@ -127,7 +127,7 @@ def shapes(ps):
         for b in bits:
             if a is b or a['sys']!=b['sys'] or id(a) in new or id(b) in new: continue
             x,y=min(a['x'],b['x']),min(a['y'],b['y']); w,h=max(a['x']+a['w'],b['x']+b['w'])-x,max(a['y']+a['h'],b['y']+b['h'])-y
-            both=(min(a['x']+a['w'],b['x']+b['w'])-max(a['x'],b['x'])>.3*min(a['w'],b['w'])) and min(a['y']+a['h'],b['y']+b['h'])-max(a['y'],b['y'])>.3*min(a['h'],b['h'])
+            both=(min(a['x']+a['w'],b['x']+b['w'])-max(a['x'],b['x'])>0) and min(a['y']+a['h'],b['y']+b['h'])-max(a['y'],b['y'])>.3*min(a['h'],b['h'])
             if not both or not(hw*.8<w<hw*1.2 and hh*.85<h<hh*1.25): continue
             m=np.zeros((h,w),a['img'].dtype)
             for o in(a,b): m[o['y']-y:o['y']-y+o['h'],o['x']-x:o['x']-x+o['w']]|=o['img']
