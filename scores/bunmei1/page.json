@@ -272,7 +272,7 @@
    1095,
    1530
   ],
-  "above": 400,
+  "above": 400, "unstick": true,
   "edge_level": 178
  },
  "meter": {

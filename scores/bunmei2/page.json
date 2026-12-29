@@ -261,7 +261,7 @@
    1095,
    1530
   ],
-  "above": 400
+  "above": 400, "unstick": true
  },
  "meter": {
   "all": 8
