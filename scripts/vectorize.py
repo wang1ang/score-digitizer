@@ -62,9 +62,14 @@ if __name__=='__main__':
             m=(a+b_-1)/2-rad-12
             if b_-a<=mt and abs(m)<=rad and (best is None or abs(m)<abs(best[0])): best=(m,y-rad-12+a,y-rad-12+b_)
         return best
-    PALE=xR-450 if 'edge_level' in PV else 10**9; EDGE=xR-170 if not BENT and 'bend' in PAGE['dewarp'] else 10**9      # beyond this only lines are left; stretched next to the spine, they are thicker
+    cols=np.arange(Wf); PALE=10**9; ramp=150              # what is darker than ramp is ink; next to the spine the photo is squeezed and thin strokes come out pale
+    if BENT: ramp=np.interp(cols,[985*k,1000*k],[150,163])[None]
+    elif 'edge_level' in PV: PALE=xR-450; ramp=np.interp(cols,[xR-450,xR-250],[150,PV['edge_level']])[None].astype(np.float32)
+    elif 'squeeze' in geo:                                # as much paler as it is squeezed
+        u=(cols/R+geo['u0'])/geo['W']; ramp=np.where(u>.6,np.clip(235-85/.72*np.interp(u,np.linspace(0,1,len(geo['squeeze'])),geo['squeeze']),150,180),150)[None].astype(np.float32)
+        if ramp.max()>165: PALE=int(np.argmax(ramp[0]>160))
+    EDGE=xR-170 if not BENT and 'bend' in PAGE['dewarp'] else 10**9      # beyond PALE and EDGE only lines are left; stretched next to the spine, they are thicker
     LY=[[int(round(yy(v))) for v in V[q*11:q*11+11]] for q in range(NS)]
-    ramp=np.interp(np.arange(f.shape[1]),[985*k,1000*k],[150,163])[None,:] if BENT else np.interp(np.arange(f.shape[1]),[xR-450,xR-250],[150,PV['edge_level']])[None,:].astype(np.float32) if 'edge_level' in PV else 150      # squeezed next to the spine, thin lines come out pale
     thr=lambda f:(cv2.GaussianBlur(f,(0,0),2.2)<ramp).astype(np.uint8)
     Wf=f.shape[1]
     for it in range(2):

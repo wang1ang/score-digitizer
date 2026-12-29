@@ -242,7 +242,11 @@ for q,s in enumerate(sysm):
 for n,F in found.items():
     odd=set()
     if len(F)>3:                                                     # something else beside a stem: two heads run together with their ties
-        g=F[0][4]; e=votes.merge([votes.patch(x,e,(-int(g*.45),-int(g*.2),int(g*1.15),int(g*(1.75 if n=='grace flag' else 3.1))),view*0,not up) for _,x,e,up,_ in F],9)[2]; odd={i for i,v in enumerate(e) if v>.6 and v>1.6*np.median(e)}
+        g=F[0][4]; box=(-int(g*.45),-int(g*.2),int(g*1.15),int(g*(1.75 if n=='grace flag' else 3.1))); E=[votes.patch(x,e,box,view*0,not up) for _,x,e,up,_ in F]
+        e=votes.merge(E,9)[2]; mid=np.median(e); odd={i for i,v in enumerate(e) if v>.6 and v>1.6*mid}
+        if n=='flag' and mid>.3:                                     # they should agree within a fifth: one stranger can spoil the look of all, find the one without which the others agree
+            m,i=min((np.median(votes.merge(E[:i]+E[i+1:],9)[2]),i) for i in range(len(E)))
+            if m<mid/2: odd={i}
         for i in odd: print(f'  not a {n}, left as traced: x {F[i][1]:.0f} y {F[i][2]:.0f}')
     F=[f for i,f in enumerate(F) if i not in odd]
     gap=F[0][4]; oth=cv2.dilate(view,np.ones((3,3),np.uint8))

@@ -167,7 +167,7 @@ if __name__=='__main__':
             h=np.array(sorted(P.get(name) or P['spine'],key=lambda q:q[1]),float); r=[] if p is None else [round(float(x-np.interp(y,h[:,1],h[:,0])),1) for x,y in p if h[0,1]-40<y<h[-1,1]+40]
             print(' ',name,'bar lines' if bars else 'fold',f'{share:.0%}','not found' if p is None else f'off by {np.median(np.abs(r)):.1f}, most {max(r,key=abs)}',f'turn {bent:.2f}')
         sys.exit()
-    if 'seeds' not in P and '--fresh' not in sys.argv: PAGE.setdefault('vectorize',{}).setdefault('unstick',True)      # a new page; finished ones stay as they are
+    if 'seeds' not in P and '--fresh' not in sys.argv: PAGE.setdefault('vectorize',{}).setdefault('unstick',True); P['even']=True      # a new page; finished ones stay as they are
     P['seeds']=P.get('seeds') or seeds
     for name,(p,bars,share,bent) in zip(names,out):
         if name in P or name=='right_edge' and 'spine' in P: continue
@@ -181,7 +181,8 @@ if __name__=='__main__':
         o=[(q['part'],d.name) for d in SRC.parent.iterdir() if (d/'page.json').exists() for q in [json.loads((d/'page.json').read_text())] if q.get('piece')==PAGE.get('piece') and q.get('part',1)>1 and d.name!=SRC.name and 'left_edge' in q.get('dewarp',{}) and 'head' not in q['dewarp']]
         if o: P['head']=min(o)[1]; print('row starts are hidden in the fold: taken from',P['head'])
         else: print('row starts are hidden in the fold: do another page of the piece first, or give its name as "head"')
+    on=lambda p,y:float(np.polyval(np.polyfit(p[:,1],p[:,0],1),y))          # the page edge goes straight on above and below the staves
     for k,e,o in(('gutter',L,-42 if lbar else 1),('gutter_right',R,25 if rbar else 2)):      # beyond this is the next page
-        if k not in P and e is not None and 'spine' not in P: P[k]=[[round(x+o,1),y] for x,y in [[e[0,0],0],*e.tolist(),[e[-1,0],9999]]]
+        if k not in P and e is not None and 'spine' not in P: P[k]=[[round(x+o,1),y] for x,y in [[on(e[:4],0),0],*e.tolist(),[on(e[-4:],9999),9999]]]
     P.setdefault('width',103); P.setdefault('margins',[1.5 if P['seeds'][0][1]>.23*photo_height() else .75,.5])
     PAGE['dewarp']=P; (SRC/'page.json').write_text(json.dumps(PAGE,ensure_ascii=False,indent=1)+'\n'); print(len(seeds)//2,'rows; look at',work('find.jpg'))

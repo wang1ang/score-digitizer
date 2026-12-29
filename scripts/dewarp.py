@@ -1,6 +1,7 @@
 """Step 1: photo -> flat page (flat.png) and line positions (geo.json)."""
 import subprocess
 from page import PAGE,SRC,work
+from even import even,heads
 import cv2,numpy as np,json
 from scipy.interpolate import PchipInterpolator,CubicSpline
 from scipy.ndimage import map_coordinates
@@ -142,9 +143,17 @@ bot=(V[-1]+mb*dB, X[-1]+mb*(X[-1]-X[-11]), Y[-1]+mb*(Y[-1]-Y[-11]))
 V2=np.concatenate([[top[0]],V,[bot[0]]]);X=np.vstack([top[1],X,bot[1]]);Y=np.vstack([top[2],Y,bot[2]])
 W=P['width']*SP if 'width' in P else 2394*SP/25.5*np.interp(2500,dist,arc)/2500      # width: staff length in line gaps
 uu=np.arange(us[0]*W,us[-1]*W,1/R)/W; vv=np.arange(V2[0]+20,V2[-1],1/R)
-mx=np.array([np.interp(uu,us,r) for r in X]); my=np.array([CubicSpline(us,r)(uu) for r in Y])
-mapx=PchipInterpolator(V2,mx,axis=0)(vv).astype(np.float32); mapy=PchipInterpolator(V2,my,axis=0)(vv).astype(np.float32)
-flat=cv2.remap(norm.astype(np.float32),mapx,mapy,cv2.INTER_CUBIC,borderValue=1)
+def lay(at):
+    mx=np.array([np.interp(at,us,r) for r in X]); my=np.array([CubicSpline(us,r)(at) for r in Y])
+    mapx=PchipInterpolator(V2,mx,axis=0)(vv).astype(np.float32); mapy=PchipInterpolator(V2,my,axis=0)(vv).astype(np.float32)
+    return cv2.remap(norm.astype(np.float32),mapx,mapy,cv2.INTER_CUBIC,borderValue=1)
+AT=np.linspace(0,1,1001); EVEN=AT; on=lambda u:np.where((u>0)&(u<1),np.interp(u,AT,EVEN),u)      # place on the even page -> place on the first try
+flat=lay(uu)
+if P.get('even'):
+    for _ in range(2):
+        z,k=even(heads(np.clip(flat*235,0,255).astype(np.uint8),R,SP,us[0]*W),W/SP,7.5 if HEAD else 0.)
+        if k is None: print('too few note heads to tell the stretch'); break
+        print('heads too wide by',[(round(float(a)),round(float(b),2)) for a,b in zip(*k)]); EVEN=on(z); flat=lay(on(uu))
 if AUTO=='right':                                     # the shadow of the spine runs down the page: level every column there by its own paper
     from scipy.ndimage import percentile_filter
     x0=int(((P['width']-14)*SP-us[0]*W)*R); part=flat[:,x0:]; small=cv2.resize(part,(part.shape[1]//4,part.shape[0]//16),interpolation=cv2.INTER_AREA)
@@ -158,6 +167,12 @@ if HEAD:                                              # row starts from the othe
         a=[int(round((v-V2[0]-20)*R)) for v in a]; b=[int(round((v-hg['v0'])*R)) for v in b]
         for i in range(3): flat[a[i]:a[i+1],e-n:e]=cv2.resize(hf[b[i]:b[i+1],he-n:he],(n,a[i+1]-a[i]),interpolation=cv2.INTER_LINEAR)
 cv2.imwrite(work('flat.png'),flat); print(flat.shape,W)
-ends=[None if e is None else float(np.mean([(e-XL(y))/(XR(y)-XL(y)) for y in (np.interp(e,*C[11*q]),np.interp(e,*C[11*q+10]))])*W) for q,e in enumerate(ENDS)]
-json.dump(dict(**({'ends':ends} if any(ENDS) else {}),W=W,u0=us[0]*W,v0=float(V2[0]+20),V=list(V),R=R),open(work('geo.json'),'w'))
+ends=[None if e is None else float(np.interp(np.mean([(e-XL(y))/(XR(y)-XL(y)) for y in (np.interp(e,*C[11*q]),np.interp(e,*C[11*q+10]))]),EVEN,AT)*W) for q,e in enumerate(ENDS)]
+geo=dict(W=W,u0=us[0]*W,v0=float(V2[0]+20),V=list(V),R=R)
+if any(ENDS): geo['ends']=ends
+if P.get('even'):                                     # how narrow the photo is at each place next to how tall it is there: thin upright strokes come out paler where it is squeezed
+    z=on(np.linspace(0,1,101)); a=np.array([np.interp(z,us,r) for r in X[1:-1]]); b=np.array([CubicSpline(us,r)(z) for r in Y[1:-1]])
+    wide=np.hypot(np.gradient(a,axis=1),np.gradient(b,axis=1))*100/W; tall=np.hypot(a[-1]-a[0],b[-1]-b[0])/(V[-1]-V[0])
+    geo['squeeze']=np.median(wide/tall,0).round(3).tolist(); print('squeezed to',geo['squeeze'][::10])
+json.dump(geo,open(work('geo.json'),'w'))
 cv2.imwrite(work('flat_s.jpg'),cv2.resize(flat,None,fx=1600/flat.shape[0],fy=1600/flat.shape[0],interpolation=cv2.INTER_AREA))
