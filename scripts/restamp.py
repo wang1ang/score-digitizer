@@ -172,6 +172,7 @@ bows=[i for ps in P['staff'] for i in ps if i['name']=='fermata']; nats=[i for p
 if bows:
     o,turned=fermata(bows)
     for i,f in zip(bows,turned): lift(i); sym.append(place(o,i['cx'],i['cy'],f)); count+=1
+told=symbols.harmonic(geo); diamonds=[(i['sys'],i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name']=='diamond']
 # heads inside clumps: clear a rim around the head, but keep what a flag or slur needs to stay attached
 for q,x,y in hidden:
     L=sysm[q]['lines']; g=(L[4]-L[0])/8; y=L[4]-round((L[4]-y)/g)*g+hoff; m=head[0]; r=np.zeros_like(rest)
@@ -179,7 +180,10 @@ for q,x,y in hidden:
     w=(slice(a-60,a+m.shape[0]+60),slice(b-60,b+m.shape[1]+60)); rim=cv2.dilate(r[w],np.ones((25,25),np.uint8)); z=rest[w].copy(); out=z&(1-rim)
     n_,l,s,_=cv2.connectedComponentsWithStats(out); far=np.isin(l,[i for i in range(1,n_) if s[i,4]>60]).astype(np.uint8)
     rest[w]=far|(z&rim&cv2.dilate(far,np.ones((27,27),np.uint8))&(1-cv2.erode(r[w],np.ones((5,5),np.uint8)))) if far.any() else out
-    sym.append(place(head,x,y)); heads.append((q,x,y)); count+=1
+    dia=told(q,x) or told(q,x) is None and any(d==q and abs(x-u)<g*1.6 and abs(y-v)<g*4.2 for d,u,v in diamonds)
+    dia=dia or any(d==q and abs(x-u)<g*1.2 and abs(y-v)<g*4.2 for d,u,v in diamonds) and any(d==q and g*3<x-u<g*20 and abs(y-v)<g*.8 for d,u,v in diamonds)      # tied over from a diamond, below plain notes that begin here
+    if dia: diamonds.append((q,x,y))
+    sym.append(place(looks_of['diamond'] if dia and 'diamond' in looks_of else head,x,y)); heads.append((q,x,y)); count+=1
 # ledger lines: straight, as many as each head needs, usual width of this page
 old=[]; want=[]
 for q,s in enumerate(sysm):
@@ -215,13 +219,21 @@ def dots_on(v,x,y,m):
         g=photo[int(cy-r*.8):int(cy+r*.8)+1,int(cx-r*.8):int(cx+r*.8)+1]; disc=np.hypot(*np.meshgrid(*(np.linspace(-1,1,q) for q in g.shape[::-1])))<=1
         if min(abs(l-cy) for s in sysm for l in s['lines'][:5])>=r*1.2 and (g[disc]<paper*.6).mean()>=.95: found.append((cx,cy))
     return found
+def stuck_on(v,x,y,m):
+    """a flag or a number that touches the slur v is no part of it: what reaches far from the arc stays"""
+    a=np.zeros_like(m); u,b=(slurs.B.T@np.array(c) for c in slurs.control(v)); cv2.fillPoly(a,[np.round(np.vstack([u,b[::-1]])-[x,y]).astype(np.int32)],1)
+    r=int(gap*.15); d=cv2.distanceTransform(1-a,cv2.DIST_L2,5); far=m&(d>r); n,l,s,_=cv2.connectedComponentsWithStats(far); keep=np.zeros_like(m)
+    for k in range(1,n):
+        if s[k,4]>gap*gap*.2 and d[l==k].max()>gap*.55: keep|=(l==k).astype(np.uint8)
+    if keep.any(): print(f'  something hangs on the slur {v[0]:.0f}-{v[2]:.0f}, y {v[1]:.0f}: kept')
+    return m&cv2.dilate(keep,np.ones((2*r+1,)*2,np.uint8))
 dots=[i for ps in P['staff'] for i in ps if i['name']=='dot']
 photo=cv2.imread(work('gray.png'),0); paper=np.percentile(photo,80)
 arcs=slurs.fit(rest,ink,geo,heads,graces,[(x-half,x+half,Y) for x,Y in got],[(i['sys'],i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name'] in('S','H','P')]+[(q,x,y) for q,n,x,y in letters if n!='L'])
 for v,x,y,m,thin in arcs:
     u,b=slurs.control(v); f=lambda p:f'{p[0]*S:.2f} {p[1]*S:.2f}'
     arc.append(f'M{f(u[0])}C{f(u[1])} {f(u[2])} {f(u[3])}L{f(b[3])}C{f(b[2])} {f(b[1])} {f(b[0])}Z')
-    w=rest[y:y+m.shape[0],x:x+m.shape[1]]; w[:]&=1-(m&thin)
+    w=rest[y:y+m.shape[0],x:x+m.shape[1]]; kept=stuck_on(v,x,y,w&m&thin) if m is not thin else 0; w[:]&=1-(m&thin); w|=kept      # m is thin: a box to wipe, not a traced slur
     if dots and PAGE['vectorize'].get('unstick'):
         for cx,cy in dots_on(v,x,y,m&thin): sym.append(place(looks_of['dot'],cx,cy)); count+=1; print(f'  dot on a slur {cx:.0f},{cy:.0f}')
     P=np.vstack([slurs.B.T@np.array(u),(slurs.B.T@np.array(b))[::-1]]); cv2.fillPoly(view,[np.round(P).astype(np.int32)],1)
@@ -237,6 +249,7 @@ for q,s in enumerate(sysm):
             a,b=(end,end+gap*1.3) if up else (end-gap*1.3,end); x=v['x']
             if rest[int(a):int(b),int(x+6):int(x+gap*.75)].any(1).mean()<.6: continue
             if any(g==q and abs(x-h[0])<gap and abs(end-h[1])<gap*.75 for g,*h in graces): continue     # the end with the head
+            if not any(h[0]==q and abs(x-h[1])<gap*1.1 and v['t']-gap*.8<h[2]<v['u']+gap*.8 for h in heads+graces): continue      # no head on it: the side of a box, a letter
             small=any(q==g and abs(x-u)<gap*.6 and abs((v['u'] if up else v['t'])-w)<gap*.7 for g,u,w in graces)
             found.setdefault('grace flag' if small else 'flag',[]).append((q,x,end,up,gap))
 for n,F in found.items():
@@ -249,11 +262,13 @@ for n,F in found.items():
             if m<mid/2: odd={i}
         for i in odd: print(f'  not a {n}, left as traced: x {F[i][1]:.0f} y {F[i][2]:.0f}')
     F=[f for i,f in enumerate(F) if i not in odd]
+    if not F: continue
     gap=F[0][4]; oth=cv2.dilate(view,np.ones((3,3),np.uint8))
     for wide in(1.15,1.5):      # a wider look when the flag runs out of the frame
         box=(-int(gap*.45),-int(gap*.2),int(gap*wide),int(gap*(1.75 if n=='grace flag' else 3.1))); m,sh,miss,dark=votes.merge([votes.patch(x,e,box,oth,not up) for _,x,e,up,_ in F],9)
         if not (m[:,-12:]>.5).any(): break
     print(f'  {n} x{len(F)}: prints disagree',' '.join(f'{v:.0%}' for v in miss),f', hidden in all {dark:.0%}'); looks[n]=m
+    if 1<len(F)<4 and max(miss)>.3 or np.median(miss)>.5: print(f'  {n}: too different from each other, left as traced'); looks.pop(n); continue
     m=join(m,-box[0])
     o=outline(m,(-box[0],-box[1]))
     for (_,x,e,up,g),(a,b) in zip(F,sh):

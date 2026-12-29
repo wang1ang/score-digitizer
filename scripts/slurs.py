@@ -29,6 +29,7 @@ def find(rest,geo):
         for i in symbols.parts(rest[top:bottom,geo['left']+4:],geo['left']+4,top,300,q,'staff'):
             m=i['img']; low=m.shape[0]-1-m[::-1].argmax(0)
             if i['w']<gap or i['h']>i['w']*.9: continue
+            if i['y']==top and (rest[top-1,i['x']:i['x']+i['w']]&m[0]).any(): continue      # cut in two by the edge of where we look: a letter in its frame
             thin=m.copy()
             if i['h']>i['w']*.6:                                 # a flag hangs onto the slur: follow the lower edge only
                 for x,y in enumerate(low): thin[:max(0,y-int(gap*.27)),x]=0

@@ -1,13 +1,11 @@
 """Step 1: photo -> flat page (flat.png) and line positions (geo.json)."""
-import subprocess
-from page import PAGE,SRC,work
+from page import PAGE,photo,work
 from even import even,heads
 import cv2,numpy as np,json
 from scipy.interpolate import PchipInterpolator,CubicSpline
 from scipy.ndimage import map_coordinates
-subprocess.run(['sips','-s','format','jpeg','-s','formatOptions','95',str(SRC/PAGE['photo']),'--out',work('score.jpg')],check=True,stdout=subprocess.DEVNULL)
 P=PAGE['dewarp']
-im=cv2.imread(work('score.jpg')); g=cv2.cvtColor(im,cv2.COLOR_BGR2GRAY)
+im=photo('score.jpg',P.get('zoom',1)); g=cv2.cvtColor(im,cv2.COLOR_BGR2GRAY)
 bg=cv2.medianBlur(cv2.resize(cv2.morphologyEx(g,cv2.MORPH_CLOSE,np.ones((41,41))),None,fx=.25,fy=.25),31)
 bg=cv2.resize(bg,(g.shape[1],g.shape[0])).astype(float)
 norm=np.clip(g/np.maximum(bg,20),0,1.1)
@@ -151,7 +149,8 @@ AT=np.linspace(0,1,1001); EVEN=AT; on=lambda u:np.where((u>0)&(u<1),np.interp(u,
 flat=lay(uu)
 if P.get('even'):
     for _ in range(2):
-        z,k=even(heads(np.clip(flat*235,0,255).astype(np.uint8),R,SP,us[0]*W),W/SP,7.5 if HEAD else 0.)
+        p=heads(np.clip(flat*235,0,255).astype(np.uint8),R,SP,us[0]*W); p=p[p[:,1]>P['even']] if P['even'] is not True else p      # a number: what is narrower is no head but the diamond of a harmonic
+        z,k=even(p,W/SP,7.5 if HEAD else 0.)
         if k is None: print('too few note heads to tell the stretch'); break
         print('heads too wide by',[(round(float(a)),round(float(b),2)) for a,b in zip(*k)]); EVEN=on(z); flat=lay(on(uu))
 if AUTO=='right':                                     # the shadow of the spine runs down the page: level every column there by its own paper

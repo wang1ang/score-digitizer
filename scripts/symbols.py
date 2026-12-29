@@ -1,7 +1,8 @@
 """Cut the symbols-only page into single symbols and sort look-alikes into piles (this page only)."""
 import cv2,json,os,numpy as np
 from scipy.cluster.hierarchy import linkage,fcluster
-from page import PAGE,SRC,work
+import re
+from page import PAGE,SRC,BARS,NOTE,work
 SAME=.70        # overlap needed to land in the same pile
 
 def load():
@@ -107,21 +108,61 @@ def loose(ink,ps):
         for i in bad: i['name']=None
         good=[i for i in p if not any(i is b for b in bad)]; k=next(k for k,o in enumerate(ps) if o is p); ps[k:k+1]=[g for g in(good,bad) if g]
 
-def shapes(ps):
+def by_notes(ps,geo):
+    """a page read by hand (page.json by_hand): the notes say which digit stands where. Every digit gets its average look from those places, every number on the TAB the name of the look it is closest to; one that looks like another digit than noted is reported"""
+    px=geo['px']; want={}; all_=[i for p in ps for i in p]
+    for b in BARS:
+        for x,t in zip(b['x'],b['tab']):
+            for k,s,f,at in(re.fullmatch(NOTE,q).groups() for q in t.split()):
+                if k not in('x','d') and len(f)==1: want.setdefault((b['row'],int(s)),[]).append((x,f))
+    for i in all_:
+        x,f=min(want.get((i['sys'],i.get('line')),[]),key=lambda w:abs(w[0]-i['cx']/px-12),default=(-99,None)); T=geo['systems'][i['sys']]['lines'][5:]; i['want']=f if abs(x-i['cx']/px-12)<9 and i['h']>T[1]-T[0] else None      # a digit is taller than its row
+    look={}; tight=lambda p:(m:=(mean(p)>.5).astype(np.uint8))[np.ix_(m.any(1),m.any(0))]
+    for f in sorted({i['want'] for i in all_ if i['want']}):
+        g=[i for i in all_ if i['want']==f]; big=[i for i in max(ps,key=lambda p:sum(i['want']==f for i in p)**2/max(1,sum(i['want'] is not None for i in p))) if i['want']==f]      # the pile that is mostly this number shows it: a stroke stands in the places of many
+        look[f]=[dict(img=tight(big))]
+        for _ in(0,1):
+            good=[i for i in g if overlap(i,look[f][0])>.7]
+            if good: look[f]=[dict(img=tight(good))]
+    out=[]
+    for p in ps:
+        for i in p:
+            v=sorted(((overlap(i,m),f) for f,(m,) in look.items()),reverse=True); best=v[0]; sure=best[0]>.72 and (len(v)<2 or best[0]-v[1][0]>.06)
+            if i['name'] in('(',')') and not(sure and i['want']==best[1]): continue
+            i['name']=best[1] if sure else None
+            if sure and i['want'] and i['want']!=best[1]: print(f"  CHECK the TAB shows {best[1]}, the notes say {i['want']}: row {i['sys']+1} string {i['line']} x {i['cx']/px+12:.0f}")
+        out+=[g for n in dict.fromkeys(i['name'] for i in p) if (g:=[i for i in p if i['name']==n])]
+    ps[:]=sorted(out,key=len,reverse=True)
+
+def harmonic(geo):
+    """a page read by hand: is the head at (row, x) a harmonic? True / False from the notes, None where no note begins"""
+    H=[(b['row'],x,t.split()) for b in BARS for x,t in zip(b['x'],b['tab'])] if PAGE.get('by_hand') and BARS else []
+    def at(q,x):
+        d,t=min(((abs(u-x/geo['px']-12),t) for r,u,t in H if r==q),default=(99,[])); return None if d>14 or not t else all(n[0] in 'nt' for n in t)
+    return at
+
+def shapes(ps,geo):
     """told apart by form, not by likeness: a diamond among the heads has nothing at its corners; an open head in two pieces is one head"""
-    size=[p for p in ps if p[0]['name']=='head']
+    size=[p for p in ps if p[0]['name']=='head']; told=harmonic(geo)
     if not size: return
     hh,hw=np.median([(i['h'],i['w']) for p in size for i in p],0)
+    def part(p,bad):
+        if not bad: return
+        for i in bad: i['name']='diamond'
+        good=[i for i in p if i['name']!='diamond']; k=next(k for k,o in enumerate(ps) if o is p); ps[k:k+1]=[g for g in(good,bad) if g]
     for p in size:
         bad=[]
         for i in p:
             m=i['img']; h,w=m.shape
+            if told(i['sys'],i['cx']): bad.append(i); continue
             if h>hh*1.25 or w>hw*1.25 or h<hh*.85: continue
             r,c=np.nonzero(m); y,x=(r.min()+r.max())/2,np.median(c); q=lambda a,b:m[max(0,int(y+a*h)-2):int(y+a*h)+3,max(0,int(x+b*w)-2):int(x+b*w)+3].mean() if 0<=int(x+b*w)<w else 0
             if q(-.3,.34)<.2 and q(.3,-.34)<.2 and q(0,0)>.9: bad.append(i)
-        if not bad: continue
-        for i in bad: i['name']='diamond'
-        good=[i for i in p if i['name']!='diamond']; k=next(k for k,o in enumerate(ps) if o is p); ps[k:k+1]=[g for g in(good,bad) if g]
+        part(p,bad)
+    if PAGE.get('by_hand'):                                          # tied over from a diamond, below plain notes that begin here: the notes cannot tell
+        D=[(i['sys'],i['cx'],i['cy']) for p in ps for i in p if i['name']=='diamond']
+        for p in [p for p in ps if p[0]['name']=='head']:
+            part(p,[i for i in p if any(q==i['sys'] and abs(i['cx']-x)<hw*.4 and 0<y-i['cy']<hh*2.6 for q,x,y in D) and any(q==i['sys'] and hw<i['cx']-x<hw*8 and abs(y-i['cy'])<hh*.3 for q,x,y in D)])
     bits=[i for p in ps for i in p if i['name'] is None and i['w']<hw*1.15 and i['h']<hh*1.2 and i['w']*i['h']>200]; new=[]
     for a in bits:
         for b in bits:
@@ -218,9 +259,9 @@ def sheet(all_piles,path):
     cv2.imwrite(path,np.vstack([np.hstack(cells[i:i+9]) for i in range(0,len(cells),9)]))
 
 def run():
-    ink,geo=load(); d,s=cut(ink,geo); P=dict(tab=piles(d),staff=piles(s)); named(P); loose(ink,P['staff'])
+    ink,geo=load(); d,s=cut(ink,geo); P=dict(tab=piles(d),staff=piles(s)); named(P); PAGE.get('by_hand') and by_notes(P['tab'],geo); loose(ink,P['staff'])
     if PAGE['vectorize'].get('unstick'): unstick(ink,P['staff'],geo)
-    shapes(P['staff']); library(P); sheet(P,work('piles.png')); return ink,geo,P
+    shapes(P['staff'],geo); library(P); sheet(P,work('piles.png')); return ink,geo,P
 if __name__=='__main__':
     ink,geo,P=run()
     for kind,ps in P.items():

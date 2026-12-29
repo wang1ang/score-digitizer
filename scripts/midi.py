@@ -4,11 +4,11 @@ def write(path,ev,bars,bpm,time="6/8",sharps=1):
     """bars: length of every bar in eighths; time: the usual bar, sharps: of the key (flats: below 0)"""
     T=480;E=T//2;ms=[];b=0;was=6;end=sum(bars)
     for n in bars:
-        if n!=was: ms.append((b*E,-1,b'\xff\x58\x04'+(bytes([n//2,2,24,8]) if n in(2,4,8) else bytes([n,3,36,8]))))      # 2/4 or 9/8 for a while
-        was=n;b+=n
+        if n!=was and n==int(n): n=int(n); ms.append((round(b*E),-1,b'\xff\x58\x04'+(bytes([n//2,2,24,8]) if n in(2,4,8) else bytes([n,3,36,8]))))      # 2/4 or 9/8 for a while
+        was=n if n==int(n) else was;b+=n      # a bar at a speed of its own is no change of meter
     for i,e in enumerate(ev):
-        if not e['s']: continue                                        # silence: ends every string, sounds nothing itself
-        nx=min([x['b'] for x in ev[i+1:] if x['s'] in(e['s'],0)]+[e['b']+6,end+2]); a=max(0,round(e['b']*E)); z=max(a+20,round(nx*E)-2)
+        if not e['s'] or e['k']=='d': continue                                        # silence: ends every string, sounds nothing itself
+        nx=min([x['b'] for x in ev[i+1:] if x['s'] in(e['s'],0)]+[e['b']+6,end+2]); a=max(0,round(e['b']*E)); z=a+30 if e['k']=='x' else max(a+20,round(nx*E)-2)
         ms+=[(a,1,bytes([0x90,e['midi'],int(e['v']*105)])),(z,0,bytes([0x80,e['midi'],0]))]
     ms.sort(key=lambda q:q[:2])
     def vl(n):

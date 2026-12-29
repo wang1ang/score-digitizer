@@ -120,6 +120,8 @@ for q,s in enumerate(geo['systems']):
                 active+= [tick(t+v) for v in d]; ends[id(h)]=tick(t+max(d)); still=max(still,tick(t+max(d)))
             col[t]=c
         TM=sorted({*range(size),*col}); NT=len(TM); slots=[col.get(v) or None for v in TM]; xs=[float(np.median([h['x'] for h in c])) if c else None for c in slots]
+        if not col:                        # no head it knows, only strums or muted strings
+            warn('bar',n,'no notes found'); bars.append(dict(tab=['']*size,low=['']*size,staff=' '.join('-'*size),x=[round(float(a+(b-a)*(k+.5)/size)/px)+12 for k in range(size)])); start+=size; continue
         end=max((ends[id(h)] for h in cols[-1] if id(h) in ends),default=size)
         if abs(end-size)>.01 and max(active)==size: warn('bar',n,'the last note ends at',end,'eighths, not',size)
         if max(active)!=size: warn('bar',n,'adds up to',max(active),'eighths, not',size)
@@ -215,7 +217,8 @@ for q,s in enumerate(geo['systems']):
 json.dump(dict(bars=bars,check=note,hidden_heads=hidden),open(work('bars.json'),'w'),ensure_ascii=False,indent=1)
 print(len(bars),'bars,',sum(len(s.split()) for b in bars for s in b['tab']),'notes,',len(note),'things to check')
 ref=BARS
-if ref:
+if PAGE.get('by_hand'): print('notes of this page are read by hand: not compared')      # signs this script does not know (tapped harmonics, muted strings, knocks ...)
+elif ref:
     bad=0; dx=[]
     norm=lambda s:[sorted(v.split()) for v in s]
     if len(ref)!=len(bars): print('DIFFERENT number of bars'); bad+=1
