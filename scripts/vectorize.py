@@ -1,6 +1,7 @@
 """Step 2: flat page -> vector paths (path.json). Symbols are traced; staff lines, bar lines, stems and beams are redrawn straight."""
 import cv2,numpy as np,json,time
 from multiprocessing import get_context
+from dirt import dirt
 from page import PAGE,work
 from scipy.ndimage import gaussian_filter1d
 S=.2
@@ -120,6 +121,7 @@ if __name__=='__main__':
         lo=int(yy(V[q*11+10]+18)); hi=int(yy(V[(q+1)*11]-75)) if q<NS-1 else H
         if BENT: ink[lo:hi,int(1005*k):]=0
         if EDGE<xR: ink[ends[5]-12:ends[10]+13,xR-40:]=0; z=ink[ends[0]-12:ends[4]+13,xR-14:]; z[cv2.morphologyEx(z,cv2.MORPH_OPEN,np.ones((25,1),np.uint8))>0]=0      # the last bar line is redrawn
+    ink[dirt(ink,LY,xL,XE,(x0,y0,x1,y1))]=0
     n,l,s,_=cv2.connectedComponentsWithStats(ink,connectivity=8)
     lut=np.ones(n,np.uint8); lut[0]=0; lut[s[:,4]<60]=0
     for i in range(1,n):

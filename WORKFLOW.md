@@ -53,7 +53,7 @@ uv run python scripts/vectorize.py new1   # 看 build/new1/symbols.png
 ```
 
 看三件事：绿圈是否都落在小节线上；谱线是否平直、行首行尾有没有少一截；图上有没有邻页的影子、标题之类的杂物。
-杂物用 `erase`，竖线整体歪用 `upright`，靠书脊的字发灰变粗用 `edge_level`。改完从改到的那一步重跑。
+页边的黑边、插图、书脊阴影会自动擦掉（`dirt.py`），没擦干净的小点才用 `erase`，竖线整体歪用 `upright`，靠书脊的字发灰变粗用 `edge_level`。改完从改到的那一步重跑。
 
 ### 5. 起名
 
