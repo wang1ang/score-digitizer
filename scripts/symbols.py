@@ -148,8 +148,8 @@ def shapes(ps):
     if new: ps[:]=[g for g in([i for i in p if id(i) not in new] for p in ps) if g]
 
 def library(P):
-    """keep the average look of every named pile, so that other pages can be named by comparison"""
-    L=[(k,p[0]['name'],(mean(p)>.5).astype(np.uint8)) for k,ps in P.items() for p in ps if p[0]['name'] and p[0]['name']!='ignore']
+    """keep the average look of every pile, so that other pages can be named by comparison; those that need no name are kept too, with an empty one"""
+    L=[(k,'' if p[0]['name']=='ignore' else p[0]['name'] or '',(mean(p)>.5).astype(np.uint8)) for k,ps in P.items() for p in ps]; L=[l for l in L if l[2].any()]
     np.savez_compressed(work(f'library{os.getpid()}.npz'),names=np.array([f'{k}:{n}' for k,n,_ in L]),**{f'm{i}':m[np.ix_(m.any(1),m.any(0))] for i,(*_,m) in enumerate(L)}); os.replace(work(f'library{os.getpid()}.npz'),work('library.npz'))      # in one step: another page may be reading it
 
 def sheet(all_piles,path):
@@ -159,7 +159,7 @@ def sheet(all_piles,path):
         for i,p in enumerate(ps):
             c=np.full((190,190,3),255,np.uint8); m=mean(p); f=min(1.3,130/m.shape[0],180/m.shape[1])
             m=cv2.resize(m,None,fx=f,fy=f,interpolation=cv2.INTER_AREA); c[45:45+m.shape[0],5:5+m.shape[1]]=(255-m*255)[:,:,None].astype(np.uint8)
-            cv2.putText(c,f'{kind[0]}{i} n={len(p)}',(5,20),0,.6,(0,0,200),2); cv2.putText(c,str(p[0]['name'] or '?'),(5,40),0,.55,(150,90,0),1); cv2.rectangle(c,(0,0),(189,189),(210,)*3,1); cells.append(c)
+            cv2.putText(c,f'{kind[0]}{i} n={len(p)}',(5,20),0,.6,(0,0,200),2); cv2.putText(c,str(p[0]['name'] or ('-' if p[0].get('leave') else '?')),(5,40),0,.55,(150,90,0),1); cv2.rectangle(c,(0,0),(189,189),(210,)*3,1); cells.append(c)
     while len(cells)%9: cells.append(np.full((190,190,3),255,np.uint8))
     cv2.imwrite(path,np.vstack([np.hstack(cells[i:i+9]) for i in range(0,len(cells),9)]))
 

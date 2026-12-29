@@ -77,7 +77,7 @@ uv run python scripts/check_page.py dear       # 用浏览器试播几秒并截�
 
 ## 给符号起名：`scores/<名字>/names.json`
 
-新页先跑到 `vectorize`，再跑 `uv run python scripts/name.py <名字>`：它拿已经起过名的页来认，写好 `names.json`，只把认不准的列出来。
+新页先跑到 `vectorize`，再跑 `uv run python scripts/name.py <名字>`：它拿已经起过名的页来认，写好 `names.json`。已经验收过的页还告诉它哪些不用起名（连音线碎片、文字、TAB 字母），像这些的就不问，在 `piles.png` 上标 `-`；只列出可能是符号却认不准的，和没见过的样子（标 `?`）。`--test` 看它在起过名的页上做得怎样。
 对着 `piles.png` 上的编号补名字：`uv run python scripts/name.py <名字> --set t2=2 s41=whole`（`t` 是六线谱，`s` 是五线谱；编号会随重做变化，也可以写位置：`s1696,5420=grace`）；也可以照下面的办法手写。
 借的只是名字，图形仍是每页自己的。加 `--test` 可以在已有名字的页上看它认得准不准。
 
