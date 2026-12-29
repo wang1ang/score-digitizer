@@ -1,6 +1,7 @@
-"""Step 0 for a new page: find the staves and their left / right ends in the photo; prints what dewarp needs and draws it on build/<name>/find.jpg.
-find.py <page>          fills in seeds, left_edge and right_edge if page.json does not have them
-find.py <page> --test   compares with what page.json already has"""
+"""Step 0 for a new page: find the staves and their left / right ends in the photo, and fill in what dewarp needs; draws it on build/<name>/find.jpg.
+find.py <page>          fills in what page.json does not have yet
+find.py <page> --test   compares with what page.json already has
+find.py <page> --fresh  leaves out what page.json has for dewarp and starts anew"""
 import json,subprocess,sys
 import cv2,numpy as np
 from scipy.ndimage import map_coordinates
@@ -10,7 +11,8 @@ def load():
     f=work('find-photo.jpg'); subprocess.run(['sips','-s','format','jpeg','-s','formatOptions','95',str(SRC/PAGE['photo']),'--out',f],check=True,stdout=subprocess.DEVNULL)
     im=cv2.imread(f); g=cv2.cvtColor(im,cv2.COLOR_BGR2GRAY)
     bg=cv2.medianBlur(cv2.resize(cv2.morphologyEx(g,cv2.MORPH_CLOSE,np.ones((41,41))),None,fx=.25,fy=.25),31); bg=cv2.resize(bg,(g.shape[1],g.shape[0])).astype(float)
-    return im,np.minimum(cv2.GaussianBlur((1-np.clip(g/np.maximum(bg,20),0,1.1)).astype(np.float32),(0,0),1.),CAP)
+    b=cv2.GaussianBlur(g,(0,0),1.); thin=lambda w,h:(1-b/np.maximum(cv2.morphologyEx(b,cv2.MORPH_CLOSE,np.ones((h,w),np.uint8)),20).astype(np.float32))      # darker than just above and below / left and right: no shadow gets in here
+    return im,np.minimum(cv2.GaussianBlur((1-np.clip(g/np.maximum(bg,20),0,1.1)).astype(np.float32),(0,0),1.),CAP),np.minimum(thin(1,13),CAP),np.minimum(thin(35,1),CAP)
 def strip(D,x,sl,r=10):
     """darkness by height around column x, along lines of slope sl"""
     xs=np.arange(-r,r+1,2); y=np.arange(D.shape[0]); return map_coordinates(D,[y[:,None]+sl*xs[None],np.broadcast_to(x+xs,(len(y),len(xs)))],order=1).mean(1)
@@ -57,52 +59,128 @@ def follow(D,x0,t0,s0,n,sl0,d):
         else: miss=0; t=.4*tp+.6*c[1]; s=.7*s+.3*c[2]; dark.append(here)
         pts.append((x,t,s))
     return pts[:len(pts)-miss] if miss else pts,float(np.median(dark))
-def end(D,pts,ref,n,d):
-    """where the staff ends: walking outwards, the first upright line with staff lines inside and none outside; else where the lines stop; for the upper and lower half"""
-    P=np.array(sorted(pts)); a,b=P[0,0],P[-1,0]; X=np.arange(max(1,a-30),min(D.shape[1]-2,b+31)); T=np.interp(X,P[:,0],P[:,1]); S=np.interp(X,P[:,0],P[:,2]); r=[]
-    for e,m in((0,X<a),(-1,X>b)):           # a little further out, straight on
-        k=P[:8] if e==0 else P[-8:]; T[m]+=np.polyfit(k[:,0],k[:,1],1)[0]*(X[m]-P[e,0]) if len(k)>1 else 0
-    L=np.sort(map_coordinates(D,[T+np.arange(n)[:,None]*S,np.broadcast_to(X,(n,len(X)))],order=1),0)[1:-1].mean(0)
-    for lo,hi in((0,(n-1)/2),((n-1)/2,n-1)):
-        o=np.array([o for o in np.arange(lo,hi+.01,.1) if .2<o%1<.8]); V=map_coordinates(D,[T+o[:,None]*S,np.broadcast_to(X,(len(o),len(X)))],order=1); U=np.sort(V,0)[:int(len(o)*.75)].mean(0); x=None
-        for i in (range(len(X)) if d>0 else range(len(X)-1,-1,-1)):
-            if not 13<=i<len(X)-13 or abs(X[i]-pts[0][0])<D.shape[1]*.2 or U[i]<.4*ref or U[i]<U[i-3:i+4].max(): continue
-            if L[i+d*7:i+d*13:d].mean()<.4*ref and L[i-d*12:i-d*5:d].mean()>.6*ref: w=slice(i-2,i+3); x=float((X[w]*U[w]).sum()/U[w].sum()); break
-        up=x is not None
-        if not up: x=float(b if d>0 else a)
-        r.append((round(x,1),round(float(np.interp(x,X,T)+(lo+hi)/2*np.interp(x,X,S))),up))
-    return r
+def walk(F,pts,n,d):
+    """from well inside outwards along n lines, 2 px at a time, straight on where they are gone; how clear the upper and the lower ones are at every step"""
+    W=F.shape[1]; P=sorted(pts,key=lambda p:d*p[0]); I=[p for p in P if d*(p[0]-W*(.8 if d>0 else .2))<=0]
+    if len(I)==len(P): I=I[:-20]                                # ends early: a short row
+    I=I[-25:]
+    if len(I)<8: return None
+    s=float(np.median([p[2] for p in I])); H=[p[:2] for p in I]; x,t=H[-1]; k=np.arange(n)[:,None]; w=np.array([-2,0,2]); X=[];V=[];T=[];ref=[]
+    def clear(tp,s,sl): return map_coordinates(F,[tp+k*s+sl*w,np.broadcast_to(x+w,(n,3))],order=1).mean(1)-.5*sum(map_coordinates(F,[tp+k*s+o*s+sl*w,np.broadcast_to(x+w,(n,3))],order=1).mean(1) for o in(-.4,.4))
+    while 8<x+2*d<W-8:
+        h=H[-14:]; sl=np.polyfit([q[0] for q in h],[q[1] for q in h],1)[0]; x+=2*d; tp=t+sl*2*d
+        v,a,q,c=max(((np.sort(c)[1:].mean()-.004*abs(a)-.05*abs(q),a,q,c) for a in np.arange(-3,3.1,.5) for q in(-.2,0,.2) for c in [clear(tp+a,s+q,sl)]),key=lambda z:z[0])
+        r=max(np.median(ref[-80:]) if len(ref)>20 else v,.02)
+        if v>.35*r: t=tp+.6*a; s+=.4*q; ref.append(v); H.append((x,t))
+        else: t=tp; c=clear(tp,s,sl)
+        X.append(x); T.append((t,s)); V.append([np.median(c[:(n+1)//2])/r,np.median(c[n//2:])/r])
+    return np.array(X),np.array(T),np.array(V)
+def last_bar(G,x,X,T,n,j,d):
+    """the bar line where the lines stop, if there is one; of a thick one the outer side"""
+    xs=np.arange(int(x)-14,int(x)+29)*1 if d>0 else np.arange(int(x)-28,int(x)+15); xs=xs[(xs>2)&(xs<G.shape[1]-3)]; o=np.argsort(X); t,s=(np.interp(xs,X[o],T[o,i]) for i in(0,1)); lo,hi=((0,(n-1)/2),((n-1)/2,n-1))[j]
+    q=np.array([v for v in np.arange(lo,hi+.01,.1) if .25<v%1<.75]); U=np.sort(map_coordinates(G,[t+q[:,None]*s,np.broadcast_to(xs,(len(q),len(xs)))],order=1),0)[:int(len(q)*.75)].mean(0)
+    def peak(i):
+        a=b=i
+        while a>0 and U[a-1]>.5*U[i]: a-=1
+        while b<len(U)-1 and U[b+1]>.5*U[i]: b+=1
+        return a,b
+    i=int(np.argmax(U-.002*np.abs(xs-x-6*d))); a,b=peak(i)
+    o=np.array([-1.3,-1,-.7]) if j==0 else n-1+np.array([.7,1,1.3]); out=np.median(map_coordinates(G,[t+o[:,None]*s,np.broadcast_to(xs,(3,len(xs)))],order=1)[:,a:b+1])
+    if U[i]>.25 and 7<b-a<19 and a>0 and b<len(U)-1 and out<.4*U[i]: return float(xs[b]-2 if d>0 else xs[a]+2)      # solid black: the thick one at the end of a piece; the shadow of the fold goes on above and below the staff
+    m=np.abs(xs-x+d)<5; i=int(np.argmax(np.where(m,U,-1))); a,b=peak(i)      # a thin one is right where the lines stop
+    if U[i]<.08 or b-a>8: return None
+    return float((xs[a:b+1]*U[a:b+1]).sum()/U[a:b+1].sum())
+def stops(F,G,pts,n,d,q):
+    """where the lines of a staff stop, for its upper and lower half: every place where they are gone for 14 px or more; between two pages there is always such a gap"""
+    w=walk(F,pts,n,d); r=[]
+    if w is None: return r,w
+    X,T,V=w; on=V>.4
+    for j in(0,1):
+        for i in range(12,len(X)-7):
+            if on[i-1,j] and not on[i:i+7,j].any() and on[i-12:i,j].mean()>.6:
+                x=float(X[i-1]); y=T[i-1,0]+T[i-1,1]*(n-1)*(.25+.5*j); r.append((x+2*d,float(y),last_bar(G,x,X,T,n,j,d),q,not on[i:i+60,j].any()))
+    return r,w
+def turn(B,p,d):
+    """how much the lines turn just before the edge: they do where the page goes down into the fold"""
+    r=[]
+    for X,T,_ in B:
+        u=d*(np.interp(T[:,0],p[:,1],p[:,0])-X); b=(u>4)&(u<50); a=slice(0,40)
+        if b.sum()>5 and u[40]>50: r.append(abs(np.polyfit(X[b],T[b,0],1)[0]-np.polyfit(X[a],T[a,0],1)[0]))
+    return float(np.median(r)) if r else 0.
+def edge(E,d):
+    """the smooth curve that most staves stop at: [(x,y)], are there bar lines, share of the staves on it"""
+    n=len({(e[3],e[1]) for e in E}); bars=[(b,y) for x,y,b,*_ in E if b is not None]
+    def curve(p,near):
+        p=np.array(sorted(p,key=lambda q:q[1])); best=(0,None); span=np.ptp(p[:,1])
+        for i in range(len(p)):
+            for j in range(i):
+                for k in range(j) if len(p)>4 else [None]:
+                    t=[i,j] if k is None else [i,j,k]; y=p[t,1]
+                    if abs(y[0]-y[-1])<.35*span or k is not None and min(abs(y[0]-y[1]),abs(y[1]-y[2]))<60: continue
+                    f=np.polyfit(y,p[t,0],len(t)-1)
+                    if np.abs(np.polyval(np.polyder(f),[p[0,1],p[-1,1]])).max()>.25: continue      # a page edge is about upright
+                    r=np.abs(np.polyval(f,p[:,1])-p[:,0]); v=np.maximum(0,1-(r/near)**2).sum()
+                    if v>best[0]: best=(v,r<near)
+        return p[best[1]] if best[1] is not None else p[:0]
+    if not E: return None,False,0
+    al=curve([e[:2] for e in E],12); lines=curve(bars,9) if len(bars)>3 else al[:0]
+    if len(lines)>=.5*len(al) and len(lines)>3 or len(al)<=4 and len(lines)==4:
+        keep=[i for i in range(len(lines)) if len(lines)<5 or abs(np.polyval(np.polyfit(*(np.delete(lines,i,0)[max(0,i-3):i+3].T[::-1]),1),lines[i,1])-lines[i,0])<3]
+        return lines[keep],True,max(len(al),len(lines))/n
+    if len(al)<4: return None,False,0
+    f=np.polyfit(al[:,1],al[:,0],3 if len(al)>9 else 1)          # no bar lines: the fold. Lines can only be lost before it, so the outermost stops count
+    for _ in range(12): w=np.where(d*(al[:,0]-np.polyval(f,al[:,1]))>0,1,.25); f=np.polyfit(al[:,1],al[:,0],len(f)-1,w=w)
+    return np.c_[np.polyval(f,al[:,1]),al[:,1]],False,len(al)/n
 def find():
-    im,D=load(); W=D.shape[1]; tries=[(x,systems(D,x)) for x in (int(W*f) for f in(.4,.48,.56))]
-    n=max(len(t) for _,t in tries); x0,S=max((t for t in tries if len(t[1])==n),key=lambda t:sum(q[-1] for q in t[1])); seeds=[]; E=[[],[]]
-    for t,s,z,q,sl,_ in S:
+    im,D,F,G=load(); W=D.shape[1]; tries=[(x,systems(D,x)) for x in (int(W*f) for f in(.4,.48,.56,.24))]
+    n=max(len(t) for _,t in tries[:3]); x0,S=max((t for t in tries[:3] if len(t[1])==n),key=lambda t:sum(q[-1] for q in t[1])); S=[(x0,*q) for q in S]; seeds=[]; E=[[],[]]; B=[[],[]]
+    for x,t in tries:                                             # short rows are not there in the middle of the page
+        S+=[(x,*q) for q in t if all(abs(q[0]-o[1])>9*q[1] for o in S) and q[-1]>.5*np.median([o[-1] for o in S])]
+    for i,(x,t,s,z,q,sl,_) in enumerate(sorted(S,key=lambda q:q[1])):
         for tt,ss,k in((t,s,5),(t+q,z,6)):
-            tt=settle(D,x0,tt,ss,k,sl)
-            seeds.append([x0,round(tt),round(ss,1),k])
-            for e,d in enumerate((-4,4)): p,ref=follow(D,x0,tt,ss,k,sl,d); E[e]+=end(D,p,ref,k,1 if d>0 else -1); [cv2.circle(im,(int(x),int(y+j*g)),2,(0,0,255),-1) for x,y,g in p[::3] for j in range(k)]
-    for e in E: [cv2.circle(im,(int(x),int(y)),9,(0,160,0) if up else (255,0,0),3) for x,y,up in e]
-    cv2.imwrite(work('find.jpg'),im); return seeds,E
-def smooth(e):
-    """the ends that lie on one smooth curve, if most of them do"""
-    q=np.array([(x,y) for x,y,up in e if up],float); best=None
-    for i in range(len(q)):
-        for j in range(i):
-            for k in range(j):
-                f=np.poly1d(np.polyfit(q[[i,j,k],1],q[[i,j,k],0],2)); ok=np.abs(f(q[:,1])-q[:,0])<2.5
-                if best is None or ok.sum()>best.sum(): best=ok
-    return q[best].tolist() if best is not None and best.sum()>=max(5,.6*len(e)) else None
+            tt=settle(D,x,tt,ss,k,sl); seeds.append([x,round(tt),round(ss,1),k])
+            for e,d in enumerate((-4,4)): p,_=follow(D,x,tt,ss,k,sl,d); q_,w=stops(F,G,p,k,d//4,i); E[e]+=q_; B[e]+=[w] if w and len(w[0])>41 else []; [cv2.circle(im,(int(x_),int(y+j*g)),2,(0,0,255),-1) for x_,y,g in p[::3] for j in range(k)]
+    out=[]; ends=[None]*(len(seeds)//2); short=set()
+    for e,d in zip(E,(-1,1)):
+        while True:
+            p,bars,share=edge([q for q in e if q[3] not in short],d)
+            if d<0 or p is None: break
+            off={i:[x-np.interp(y,p[:,1],p[:,0]) for x,y,b,q,last in e if q==i and last] for i in range(len(ends)) if i not in short}
+            full={i for i,o in off.items() if o and np.median(o)>200}; here={i for i,o in off.items() if i not in full}
+            near=[q for x,y,b,q,_ in e if abs(x-np.interp(y,p[:,1],p[:,0]))<30]
+            if not full or not here or any(i in near for i in full): break
+            short|=here                                         # other rows go on well past this line: these are short rows
+        out.append((p,bars,share,0. if p is None else turn(B[(d+1)//2],p,d)))
+        for x_,y in ([] if p is None else p): cv2.circle(im,(int(x_),int(y)),9,(0,160,0) if bars else (255,0,0),3)
+    R=out[1][0]
+    if R is not None:
+        for i in range(len(ends)):                                # stops for good far from the edge: a short row
+            far=[b or x for x,y,b,q,last in E[1] if q==i and last and x<np.interp(y,R[:,1],R[:,0])-200]
+            if len(far)>2 and np.ptp(far)<25: ends[i]=round(float(np.median(far)),1)
+    cv2.imwrite(work('find.jpg'),im); return seeds,out,ends
+def photo_height(): return cv2.imread(work('find-photo.jpg'),0).shape[0]
 if __name__=='__main__':
-    seeds,E=find(); P=PAGE.get('dewarp',{})
+    seeds,out,ends=find(); P={} if '--fresh' in sys.argv else PAGE.get('dewarp',{}); names=('left_edge','right_edge')
     if '--test' in sys.argv:
-        print(PAGE['title'],len(seeds),'staves, by hand',len(P['seeds']))
-        for name,e in(('left_edge',E[0]),('right_edge',E[1])):
-            h=np.array(sorted(P.get(name) or P['spine'],key=lambda q:q[1]),float); f=np.poly1d(np.polyfit(h[:,1],h[:,0],2)); print(' ',name if name in P else 'spine',[(x,y,round(float(x-(np.interp(y,h[:,1],h[:,0]) if P.get('exact_edges') else f(y))),1),'line' if u else 'end') for x,y,u in e])
-        for name,e in(('left_edge',E[0]),('right_edge',E[1])): print('  would fill in',name) if smooth(e) else None
-    else:
-        P['seeds']=P.get('seeds') or seeds
-        for name,e in(('left_edge',E[0]),('right_edge',E[1])):
-            if name in P or name=='right_edge' and 'spine' in P: continue
-            q=smooth(e)
-            if q: P[name]=q; print(name,'found')
-            else: print(name,'is not clear (spine side?): set it by hand in page.json; seen:',e)
-        PAGE['dewarp']=P; (SRC/'page.json').write_text(json.dumps(PAGE,ensure_ascii=False,indent=1)+'\n'); print(len(seeds)//2,'rows; look at',work('find.jpg'))
+        print(PAGE['title'],len(seeds),'staves, by hand',len(P['seeds']),'; short rows',ends,'by hand',P.get('row_ends'))
+        for name,(p,bars,share,bent) in zip(names,out):
+            h=np.array(sorted(P.get(name) or P['spine'],key=lambda q:q[1]),float); r=[] if p is None else [round(float(x-np.interp(y,h[:,1],h[:,0])),1) for x,y in p if h[0,1]-40<y<h[-1,1]+40]
+            print(' ',name,'bar lines' if bars else 'fold',f'{share:.0%}','not found' if p is None else f'off by {np.median(np.abs(r)):.1f}, most {max(r,key=abs)}',f'turn {bent:.2f}')
+        sys.exit()
+    P['seeds']=P.get('seeds') or seeds
+    for name,(p,bars,share,bent) in zip(names,out):
+        if name in P or name=='right_edge' and 'spine' in P: continue
+        if p is None or share<.6: print(name,'is not clear: set it by hand in page.json, see find.jpg'); continue
+        P[name]=[[round(float(x),1),round(float(y),1)] for x,y in p]; P['exact_edges']=True; print(name,'found,','bar lines' if bars else 'the fold',f'({share:.0%} of the staves)')
+    if any(ends) and 'row_ends' not in P: P['row_ends']=ends; print('short rows:',ends)
+    L,R=(np.array(sorted(P[k],key=lambda q:q[1]),float) if k in P else None for k in names); (_,lbar,_,lt),(_,rbar,_,rt)=out
+    fold='right' if rt>max(.03,1.5*lt) or not rbar and R is not None else 'left' if lt>max(.03,1.5*rt) or not lbar else None; print('fold on the',fold or '? (flat page)')
+    if fold=='right' and not {'bend','spine'}&set(P): P['bend']='auto'
+    if fold=='left' and not lbar and 'head' not in P:             # the row starts are out of sight: another page of the piece has them, the same one for all; not the first page, which also has the time signature
+        o=[(q['part'],d.name) for d in SRC.parent.iterdir() if (d/'page.json').exists() for q in [json.loads((d/'page.json').read_text())] if q.get('piece')==PAGE.get('piece') and q.get('part',1)>1 and d.name!=SRC.name and 'left_edge' in q.get('dewarp',{}) and 'head' not in q['dewarp']]
+        if o: P['head']=min(o)[1]; print('row starts are hidden in the fold: taken from',P['head'])
+        else: print('row starts are hidden in the fold: do another page of the piece first, or give its name as "head"')
+    for k,e,o in(('gutter',L,-42 if lbar else 1),('gutter_right',R,25 if rbar else 2)):      # beyond this is the next page
+        if k not in P and e is not None and 'spine' not in P: P[k]=[[round(x+o,1),y] for x,y in [[e[0,0],0],*e.tolist(),[e[-1,0],9999]]]
+    P.setdefault('width',103); P.setdefault('margins',[1.5 if P['seeds'][0][1]>.23*photo_height() else .75,.5])
+    PAGE['dewarp']=P; (SRC/'page.json').write_text(json.dumps(PAGE,ensure_ascii=False,indent=1)+'\n'); print(len(seeds)//2,'rows; look at',work('find.jpg'))

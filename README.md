@@ -30,7 +30,7 @@ uv run python scripts/check_page.py dear       # 用浏览器试播几秒并截�
 
 | 步骤 | 脚本 | 做什么 |
 |---|---|---|
-| 0 | `scripts/find.py` | 新页才跑：在照片上找谱线和两端，写出 `dewarp` 要的坐标，并画在 `build/<名字>/find.jpg` 上给人看。书脊那一侧的边线可能差几十个像素，要看图核对 |
+| 0 | `scripts/find.py` | 新页才跑：在照片上找谱线、左右边线、没排满的短行，判断书缝在哪一侧，把 `dewarp` 要的都填好（已经写了的不动），并画在 `build/<名字>/find.jpg` 上：绿圈是对准了小节线，蓝圈是谱线没入书缝的地方。哪一侧没把握会说出来，要手工填。`--test` 和已有的坐标比，`--fresh` 丢掉旧坐标重找 |
 | 1 | `scripts/dewarp.py` | 去阴影，沿谱线把弯曲的书页展平 |
 | 2 | `scripts/vectorize.py` | 符号描成矢量；谱线、小节线、符干、横梁重画成直线 |
 | 3 | `scripts/recognize.py` | 把这一页的符号归堆，按起好的名字读出音符和节奏；有疑点就停止 |
@@ -73,7 +73,7 @@ uv run python scripts/check_page.py dear       # 用浏览器试播几秒并截�
 - `x`：每个位置的横坐标，光标用。
 - `arpeggio`：第一拍是琶音；`grace_offset`：装饰音圆圈往左偏多少。
 
-`dewarp` 的坐标由 `find.py` 先填，`vectorize` 里的仍要看图手工填。
+`dewarp` 由 `find.py` 填，一般不用改（留白 `margins` 除外：谱行上方有标题时可能要加大）；`vectorize` 里的仍要看图手工填。
 
 ## 给符号起名：`scores/<名字>/names.json`
 
@@ -101,7 +101,7 @@ uv run python scripts/check_page.py dear       # 用浏览器试播几秒并截�
 - 每行是一组五线谱加一组六线谱，每行小节数不限。
 - 默认 6/8 拍、G 大调（midi 里的标记）；别的拍子要在 `meter` 里写明；midi 的标记用 `time`（如 `"3/4"`）和 `sharps`（几个升号，降号写负数）。
 - 播放是从头到尾弹一遍，会按 `repeat` 反复和跳转；反复记号、bis 本身不会自动认，要写在 `repeat` 或 `play` 里。
-- `find.py` 会漏掉没排满的短行，靠书脊的边线也常要手工改。
+- 行首藏进书缝的页，要等同一首里另一页（不是第一页）的边线填好后再跑 `find.py`，它才知道从哪页借行首。
 - 对不上一条弧、或两头都不挨着音符的连音线保持描图（日志里写 `left as traced`）；字母旁边找不到连音线时写 `no slur found at the letter`，要看图。
 - 符干只朝下的音算低音声部，播放时音色调暗（`player.js` 的 `DARK`）；其余的音也略微柔化，越高收得越多（`SOFT`）。两个数都是越小越暗。midi 不分音色。
 - 各种粗细阈值是按这本书的照片调的，换一本书可能要改。

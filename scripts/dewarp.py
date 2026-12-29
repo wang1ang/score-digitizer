@@ -67,7 +67,7 @@ def lie():                                            # how squeezed the page is
     t=np.arange(0,2300,2.); left=AUTO=='left'; Y=[]
     for ft,fs,k,a,b,n in rows:
         e=XL(ft(a)) if left else XR(ft(b)); w=(XR(ft(b))-XL(ft(a)))/2500; x=np.clip(e+t*w if left else e-t*w,a,b); Y.append(ft(x)+k*fs(x))
-    s=np.mean(Y[-11:],0)-np.mean(Y[:11],0); m=(t>900)&(t<2100); far=np.polyval(np.polyfit(t[m],s[m],1),t)
+    e=min(11,len(Y)//2); s=np.mean(Y[-e:],0)-np.mean(Y[:e],0); m=(t>900)&(t<2100); far=np.polyval(np.polyfit(t[m],s[m],1),t)
     ok=t>=4; knots=[12,25,45,80,130,220,400,800,1500]
     from scipy.interpolate import LSQUnivariateSpline
     z=LSQUnivariateSpline(t[ok],(s/far-1)[ok],knots,k=3); at=np.array([4,8,14,22,32,45,65,90,130,190,280,400,600,900])
