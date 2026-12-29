@@ -116,7 +116,7 @@ for (kind,n,size),p in groups.items():
     if n=='grace':
         gaps=[(sysm[i['sys']]['lines'][4]-sysm[i['sys']]['lines'][0])/4 for i in p]; tall=[(i,g) for i,g in zip(p,gaps) if i['h']>1.3*g]
         if tall:
-            A,B,t=OVAL; k=.68; path=oval(A/2*k,B/2*k,t); z=np.zeros((90,90),np.uint8); cv2.ellipse(z,((44.5,44.5),(A*k,B*k),float(np.degrees(t))),1,-1); ys,xs=np.nonzero(z); small_head=z[ys.min():ys.max()+1,xs.min():xs.max()+1],path
+            A,B,t=OVAL; k=.52; path=oval(A/2*k,B/2*k,t); z=np.zeros((90,90),np.uint8); cv2.ellipse(z,((44.5,44.5),(A*k,B*k),float(np.degrees(t))),1,-1); ys,xs=np.nonzero(z); small_head=z[ys.min():ys.max()+1,xs.min():xs.max()+1],path
         for i,g in tall:
             x,y=foot(i,g); L=sysm[i['sys']]['lines']; y=L[4]-round((L[4]-y)/g*2)*g/2+hoff*k; m=np.zeros_like(rest); cv2.ellipse(m,((x,y),(A*k+6,B*k+6),float(np.degrees(t))),1,-1); rest&=1-m
             sym.append(place(small_head,x,y)); graces.append((i['sys'],x,y)); count+=1
