@@ -20,8 +20,8 @@ uv run python scripts/check_page.py dear       # 用浏览器试播几秒并截�
 
 - `player.js`：播放器，所有页共用（源文件 `player/player.js`）。
 - `dear.js`、`dear2.js`：每页一个数据文件。每个符号的形状只存一次，谱面上只记位置。
-- `guitar.js`：钢弦吉他的录音采样，每个半音一个，所有曲子共用（源文件 `player/guitar.js`，由 `scripts/sounds.py` 生成，一般不用再跑）。
-  采样来自 [tonejs-instruments](https://github.com/nbrosowsky/tonejs-instruments)（Nicholaus Brosowsky，CC BY 3.0），公开分享时要保留署名。
+- `guitar.js`：这首曲子用到的钢弦吉他录音。同一个音在不同弦上声音不一样，所以按“弦＋音高”存取。全套（六根弦、每一品）在 `player/guitar.js`，由 `scripts/sounds.py` 生成，一般不用再跑。
+  录音来自 [Meta Steel Guitar](https://github.com/facebookincubator/Meta-open-sound)（CC0，可以随便用）。
 - `<曲名>.m4a`：整首的录音，用同一套采样生成。
 - `<曲名>.mid`、`<曲名>（单文件）.html`：整首的 midi（音色由打开它的软件决定），以及方便发给别人的单个网页，由 `scripts/export.py` 生成。
 
@@ -107,7 +107,7 @@ uv run python scripts/check_page.py dear       # 用浏览器试播几秒并截�
 - 播放是从头到尾弹一遍，会按 `repeat` 反复和跳转；反复记号、bis 本身不会自动认，要写在 `repeat` 或 `play` 里。
 - 行首藏进书缝的页，要等同一首里另一页（不是第一页）的边线填好后再跑 `find.py`，它才知道从哪页借行首。
 - 对不上一条弧、或两头都不挨着音符的连音线保持描图（日志里写 `left as traced`）；字母旁边找不到连音线时写 `no slur found at the letter`，要看图。
-- 符干只朝下的音算低音声部，播放时音色调暗（`player.js` 的 `DARK`）；其余的音也略微柔化，越高收得越多（`SOFT`）。两个数都是越小越暗。midi 不分音色。
+- 每个音用同一根弦的录音；缺的音（比如调低的弦）用这根弦上最近的一个调过去。泛音由同一根弦的普通音滤出来（只留泛音那几个分音）。第 1 弦 9 品以上的录音偏亮，稍微压暗一点（`scripts/sounds.py` 的 `SOFT`）。
 - 各种粗细阈值是按这本书的照片调的，换一本书可能要改。
 
 ## 改了脚本以后：旧页不能变
@@ -132,7 +132,7 @@ Dear 正常时，`lost` / `added` 只出现在 x≈390、y≈1240–1420 的双�
 
 代码用 [MIT 许可](LICENSE)。例外：
 
-- `player/guitar.js` 里的吉他采样来自 [tonejs-instruments](https://github.com/nbrosowsky/tonejs-instruments)（Nicholaus Brosowsky，[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)，经过裁剪和调整音量），转发时保留署名。
+- `player/guitar.js` 里的吉他录音来自 [Meta Steel Guitar](https://github.com/facebookincubator/Meta-open-sound)（CC0，经过裁剪、校音和调整音量）。
 - 描图用的依赖 potracer 是 GPLv2 或更新版本，不包含在仓库里；把它和本程序打包在一起分发时，要遵守 GPL。
 
 请只处理自己有权使用的谱子。
