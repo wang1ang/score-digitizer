@@ -113,6 +113,8 @@ def foot(i,gap):
     h=int(gap*.95); m=i['img'][-h:]; o=small_head; x,y=locate(dict(img=m,x=i['x'],y=i['y']+i['h']-h),o[0]); return x,y
 head=None; count=0; hoff=None; graces=[]; small_head=None
 for (kind,n,size),p in groups.items():
+    clean=[i for i in p if not i.get('cut')]; late=[i for i in p if i.get('cut')] if len(clean)>1 else []      # those cut out of a clump have ragged edges: placed, but the look comes from the others
+    if late: p=clean; best[kind,n,size]=[i for i in best[kind,n,size] if not i.get('cut')] or clean
     if n=='grace':
         gaps=[(sysm[i['sys']]['lines'][4]-sysm[i['sys']]['lines'][0])/4 for i in p]; tall=[(i,g) for i,g in zip(p,gaps) if i['h']>1.3*g]
         if tall:
@@ -143,6 +145,8 @@ for (kind,n,size),p in groups.items():
             Q.append(votes.patch(x,y,box,oth,extra=led))
         m,sh,miss,dark=votes.merge(Q); pos=[(round(x)-a,round(y)-b) for (x,y),(a,b) in zip(pos,sh)]; o=oval_ring(m,(-box[0],-box[1]),votes.seen,OVAL) if n=='half' else outline(m,(-box[0],-box[1]))
         print(f'  {n}: prints disagree {np.mean(miss):.0%} (worst {max(miss):.0%}), hidden in all of them {dark:.0%}'); looks[n]=m
+    if late:
+        sx,sy=(0,0) if len(o)<3 else (o[2][0]-o[0].shape[1]/2,o[2][1]-o[0].shape[0]/2); p=p+late; pos=list(pos)+[(x+sx,y+sy) for x,y in(locate(i,o[0]) for i in late)]
     if n=='head': head=o
     looks_of[n]=o
     if kind=='tab':                                                  # same height above every string
@@ -201,11 +205,25 @@ for q,x,y in graces:                                                 # a grace n
         if any(u-half<x<u+half and abs(Y-v)<3 for u,v in got) or ink[int(Y-5):int(Y+6),a:b].any(0).mean()<.8: continue
         rest[int(Y-4):int(Y+5),a-6:int(x)]=0; lines.append(f'M{a*S:.2f} {(Y-2)*S:.2f}H{b*S:.2f}V{(Y+3)*S:.2f}H{a*S:.2f}Z'); view[int(Y-2):int(Y+3),a:b]=1; print(f'  ledger line of a grace note {x:.0f},{Y:.0f}')
 # slurs and ties: smooth arcs
+def dots_on(v,x,y,m):
+    """dots that touch the slur v: round lumps beside the arc. A staff line leaves lumps too, but a dot stands between two lines and the photo is black all over it"""
+    r=float(np.median([max(d['w'],d['h']) for d in dots]))/2; up,lo=slurs.edges(v,np.arange(x,x+m.shape[1],dtype=float)); Y=np.arange(y,y+m.shape[0])[:,None]; found=[]
+    lumps=cv2.morphologyEx((m&((Y<up-1)|(Y>lo+1))).astype(np.uint8),cv2.MORPH_OPEN,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(int(r*.8),)*2))
+    for a,b,w,h,_ in cv2.connectedComponentsWithStats(lumps)[2][1:]:
+        if not(1.3*r<w<2.6*r and .8*r<h<2.4*r and np.isfinite(up[a+w//2])): continue
+        cx,cy=x+a+w/2,(y+b+r if y+b+h/2<up[a+w//2] else y+b+h-r)
+        g=photo[int(cy-r*.8):int(cy+r*.8)+1,int(cx-r*.8):int(cx+r*.8)+1]; disc=np.hypot(*np.meshgrid(*(np.linspace(-1,1,q) for q in g.shape[::-1])))<=1
+        if min(abs(l-cy) for s in sysm for l in s['lines'][:5])>=r*1.2 and (g[disc]<paper*.6).mean()>=.95: found.append((cx,cy))
+    return found
+dots=[i for ps in P['staff'] for i in ps if i['name']=='dot']
+photo=cv2.imread(work('gray.png'),0); paper=np.percentile(photo,80)
 arcs=slurs.fit(rest,ink,geo,heads,graces,[(x-half,x+half,Y) for x,Y in got],[(i['sys'],i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name'] in('S','H','P')]+[(q,x,y) for q,n,x,y in letters if n!='L'])
 for v,x,y,m,thin in arcs:
     u,b=slurs.control(v); f=lambda p:f'{p[0]*S:.2f} {p[1]*S:.2f}'
     arc.append(f'M{f(u[0])}C{f(u[1])} {f(u[2])} {f(u[3])}L{f(b[3])}C{f(b[2])} {f(b[1])} {f(b[0])}Z')
     w=rest[y:y+m.shape[0],x:x+m.shape[1]]; w[:]&=1-(m&thin)
+    if dots and PAGE['vectorize'].get('unstick'):
+        for cx,cy in dots_on(v,x,y,m&thin): sym.append(place(looks_of['dot'],cx,cy)); count+=1; print(f'  dot on a slur {cx:.0f},{cy:.0f}')
     P=np.vstack([slurs.B.T@np.array(u),(slurs.B.T@np.array(b))[::-1]]); cv2.fillPoly(view,[np.round(P).astype(np.int32)],1)
 print(' ',len(arcs),'slurs redrawn')
 # flags: hang from the end of a stem; all prints of a kind (up ones mirrored) help each other

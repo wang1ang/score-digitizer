@@ -63,11 +63,10 @@ if __name__=='__main__':
     N=json.loads(f.read_text()) if f.exists() else []
     new=[[k,g,int(p[0]['cx']),int(p[0]['cy'])] for k,i,p,g,v,do in G if do=='name' and not p[0]['name']]
     f.write_text('[\n'+',\n'.join(' '+json.dumps(r,ensure_ascii=False) for r in N+new)+'\n]\n')
-    for k,i,p,g,v,do in G:
-        if do=='name' and not p[0]['name']: p[0]['name']=g
-        p[0]['leave']=do=='leave'
+    ink,geo,P=symbols.run(); G=guess(P,others,gap)      # once more, now that the names have parted what was stuck together
+    for *_,p,g,v,do in G: p[0]['leave']=do!='ask'
     symbols.sheet(P,symbols.work('piles.png'))
     print(len(new),'piles named from',', '.join(others),'->',f)
     for k,i,p,g,v,do in G:
         if do=='ask' and not p[0]['name']: print(f"  not sure: {k[0]}{i} n={len(p)} at {int(p[0]['cx'])},{int(p[0]['cy'])}, "+(f"perhaps {g} ({v:.2f})" if v>=KNOWN else 'like nothing known'))
-    print(' ',sum(do=='leave' and not p[0]['name'] for *_,p,g,v,do in G),'piles look like nothing that needs a name: marked - on piles.png')
+    print(' ',sum(do!='ask' and not p[0]['name'] for *_,p,g,v,do in G),'piles look like nothing that needs a name: marked - on piles.png')

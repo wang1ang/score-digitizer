@@ -147,6 +147,60 @@ def shapes(ps):
                 new+=[id(a),id(b)]; ps.append([dict(a,x=x,y=y,w=w,h=h,cx=x+w/2,cy=y+h/2,img=m,name='H')])
     if new: ps[:]=[g for g in([i for i in p if id(i) not in new] for p in ps) if g]
 
+CLEAR=('H','P','S','sharp','flat','half'); STUCK=.74; LEFT=.65       # shapes with holes and corners; a solid one is found in any blot
+
+def take(i,own,x0,y0,name):
+    """the part `own` of piece i as a symbol of its own"""
+    r,c=np.nonzero(own); x,y=int(c.min()),int(r.min()); m=own[y:r.max()+1,x:c.max()+1]; h,w=m.shape
+    return dict(i,x=x+x0,y=y+y0,w=w,h=h,cx=x+x0+w/2,cy=y+y0+h/2,img=m,name=name,cut=True)
+def drop(ps,i):
+    for p in ps: p[:]=[o for o in p if o is not i]
+
+def small_heads(ink,ps,geo):
+    """the head of a grace note that runs into its slur or flag: solid, so looked for in the photo, as a dark oval with light nearly all around"""
+    g=cv2.imread(work('gray.png'),0); paper=np.percentile(g,80); dark=(g<paper*.6).astype(np.float32)
+    def oval(gap,k): z=np.zeros((61,61),np.uint8); cv2.ellipse(z,((30,30),(gap*.68*k,gap*.5*k),-28),1,-1); return z
+    for i in [i for p in ps for i in p if i['name'] is None]:
+        L=geo['systems'][i['sys']]['lines']; gap=(L[4]-L[0])/4; x0,y0=i['x']-40,i['y']-40
+        if min(x0,y0)<0: continue
+        m=np.pad(i['img'],40); w=dark[y0:y0+m.shape[0],x0:x0+m.shape[1]]; m=m[:w.shape[0],:w.shape[1]]; mean_=lambda k:cv2.filter2D(w,-1,k.astype(np.float32)/k.sum())
+        full=mean_(oval(gap,.85)); s=np.where((full>.93)&(m>0),full-mean_(oval(gap,1.75)-oval(gap,1.3)),0); y,x=np.unravel_index(s.argmax(),s.shape)
+        if s[y,x]<.88: continue                          # stuck ones .90 and more, anything else on the first 18 pages .85 at most
+        X,Y=x0+x,y0+y; a,b,c,d=(int(gap*k) for k in(.15,.9,.3,1.5)); line=lambda w:(w<paper*.75).mean(0).max()
+        if max(line(g[Y-d:Y-c,X+a:X+b]),line(g[Y+c:Y+d,X-b:X-a]))<.4: continue      # no upright stem beside it: the ball of a rest
+        def at(k): z=np.zeros((m.shape[0]+60,m.shape[1]+60),np.uint8); z[y:y+61,x:x+61]=oval(gap,k); return z[30:-30,30:-30]
+        own=m&at(1.12); gone=m&at(1.3)&(1-own); rest=m&(1-own)&(1-gone); a,b=np.nonzero(gone); ink[a+y0,b+x0]=0; drop(ps,i)
+        new=dict(take(i,own,x0,y0,'grace'),cx=float(X),cy=float(Y)); home=next((p for p in ps if p and p[0]['name']=='grace' and p[0]['h']<gap*1.3),None)
+        ps.append([new]) if home is None else home.append(new)
+        ps+=[[dict(o,name=None)] for o in parts(rest,x0,y0,60,i['sys'],'staff')]
+
+def unstick(ink,ps,geo):
+    """a named symbol of this page that touches a slur (or another symbol) is taken out of the clump; what is left stays unnamed"""
+    model={}
+    for p in sorted(ps,key=len):
+        if p[0]['name'] in CLEAR: m=(mean(p)>.5).astype(np.uint8); model[p[0]['name']]=(p,m[np.ix_(m.any(1),m.any(0))])
+    for p in list(ps):                                  # named as a whole together with what it touches: much bigger than the others of its name
+        for i in [i for i in p if i['name'] in model and i['img'].sum()>1.5*model[i['name']][1].sum()]: drop([p],i); ps.append([i]); i['was'],i['name']=i['name'],None
+    todo=[i for p in ps for i in p if i['name'] is None]
+    while todo:
+        i=todo.pop(); A=np.pad(i['img'],6).astype(np.float32); best=(0,)
+        for n,(_,m) in model.items():
+            T=np.pad(m,2).astype(np.float32)
+            if i['img'].sum()<m.sum()*1.02 or T.shape[0]>A.shape[0] or T.shape[1]>A.shape[1]: continue
+            hit=cv2.matchTemplate(A,T,cv2.TM_CCORR); v=hit/(T.sum()+cv2.matchTemplate(A,np.ones_like(T),cv2.TM_CCORR)-hit); y,x=np.unravel_index(v.argmax(),v.shape); best=max(best,(float(v[y,x]),n,int(y),int(x)))
+        if best[0]<STUCK: i['name']=i.pop('was',None); continue      # nothing better found: it keeps the name it had
+        _,n,y,x=best; m=model[n][1]; near=np.zeros(A.shape,np.uint8); near[y+2:y+2+m.shape[0],x+2:x+2+m.shape[1]]=m; near=cv2.dilate(near,np.ones((3,3),np.uint8)); a=A.astype(np.uint8)
+        own=a&near; gone=a&cv2.dilate(near,np.ones((7,7),np.uint8))&(1-near); rest=a&(1-near)&(1-gone); x0,y0=i['x']-6,i['y']-6
+        if rest.sum()<60: gone[:]=0; rest[:]=0; own=a      # nothing hangs on it: the whole piece is the symbol
+        r,c=np.nonzero(gone); ink[r+y0,c+x0]=0
+        new=take(i,own,x0,y0,n); drop(ps,i)
+        model[n][0].append(new); more=[dict(o,name=None) for o in parts(rest,x0,y0,60,i['sys'],'staff')]
+        for o in more:                                  # two symbols on each other: what is left may be the other one
+            v,n=max((overlap(o,dict(img=m)),n) for n,(_,m) in model.items())
+            if v>=LEFT: o['name']=n; model[n][0].append(o)
+            else: todo.append(o); ps.append([o])
+    small_heads(ink,ps,geo); ps[:]=[p for p in ps if p]
+
 def library(P):
     """keep the average look of every pile, so that other pages can be named by comparison; those that need no name are kept too, with an empty one"""
     L=[(k,'' if p[0]['name']=='ignore' else p[0]['name'] or '',(mean(p)>.5).astype(np.uint8)) for k,ps in P.items() for p in ps]; L=[l for l in L if l[2].any()]
@@ -164,7 +218,9 @@ def sheet(all_piles,path):
     cv2.imwrite(path,np.vstack([np.hstack(cells[i:i+9]) for i in range(0,len(cells),9)]))
 
 def run():
-    ink,geo=load(); d,s=cut(ink,geo); P=dict(tab=piles(d),staff=piles(s)); named(P); loose(ink,P['staff']); shapes(P['staff']); library(P); sheet(P,work('piles.png')); return ink,geo,P
+    ink,geo=load(); d,s=cut(ink,geo); P=dict(tab=piles(d),staff=piles(s)); named(P); loose(ink,P['staff'])
+    if PAGE['vectorize'].get('unstick'): unstick(ink,P['staff'],geo)
+    shapes(P['staff']); library(P); sheet(P,work('piles.png')); return ink,geo,P
 if __name__=='__main__':
     ink,geo,P=run()
     for kind,ps in P.items():

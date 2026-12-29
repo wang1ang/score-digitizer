@@ -167,6 +167,7 @@ if __name__=='__main__':
             h=np.array(sorted(P.get(name) or P['spine'],key=lambda q:q[1]),float); r=[] if p is None else [round(float(x-np.interp(y,h[:,1],h[:,0])),1) for x,y in p if h[0,1]-40<y<h[-1,1]+40]
             print(' ',name,'bar lines' if bars else 'fold',f'{share:.0%}','not found' if p is None else f'off by {np.median(np.abs(r)):.1f}, most {max(r,key=abs)}',f'turn {bent:.2f}')
         sys.exit()
+    if 'seeds' not in P and '--fresh' not in sys.argv: PAGE.setdefault('vectorize',{}).setdefault('unstick',True)      # a new page; finished ones stay as they are
     P['seeds']=P.get('seeds') or seeds
     for name,(p,bars,share,bent) in zip(names,out):
         if name in P or name=='right_edge' and 'spine' in P: continue
