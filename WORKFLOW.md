@@ -131,7 +131,7 @@ uv run python scripts/regress.py --accept new1
 
 ## 提交时注意
 
-- 仓库是公开的。照片、整首音符（`bars.json`、`accepted.*`）、成品（`build/`、`dist/`）都不能进去，`.gitignore` 已挡住，不要强加。
+- 仓库是公开的。照片、整首音符（`bars.json`、`accepted.*`）、成品（`build/`、`dist/`）都不能进去，`.gitignore` 已挡住，不要强加。例外：公版曲子经用户同意，成品可以放进 `examples/`，照片仍不放。
 - 能提交的是脚本、说明、`page.json`、`names.json`。
 - 提交前看一遍改动里有没有个人信息和本机路径；分小份提交，一次不超过 15 个文件。
 - 照片和快照只在这台电脑上，换电脑要另外拷贝。
@@ -172,3 +172,12 @@ uv run python scripts/regress.py --accept new1
 ## 满页敲击泛音、和弦扫弦的谱子
 
 自动识别靠不住时，`page.json` 写 `"by_hand": true`，音符手写进 `bars.json`；符号描图、替换照常自动。写完把音符用红字叠在成品上，逐页对一遍位置。
+
+## 只有五线谱的谱子
+
+`page.json` 写 `"staff_only": true`，第二页起再写 `"after": "前一页"`，按页的顺序做。步骤和上面一样，细节见 README 的同名一节。
+
+- 弦和品是程序推的：`CHECK no way to play` 说明有音读错了。
+- 逐小节对照片，错的写进 `read`，不用手写整页的 `bars.json`。最容易错的是装饰音、临时记号、滑音的起点。
+- 做《玛祖卡》时，改正前音高和时间对 92%，连弦也对的 86%。
+- 编订者、指法作者另有版权：公版曲子也要先看书上有没有署名，再决定能不能公开。
