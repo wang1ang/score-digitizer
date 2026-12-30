@@ -1,11 +1,11 @@
 """Second look for the page: every named symbol replaced by the average of its own pile. Writes restamp.json (paths)."""
-import cv2,json,numpy as np,potrace
+import cv2,json,re,numpy as np,potrace
 from page import PAGE,work
 import symbols,slurs
 from scipy.optimize import minimize
 from vectorize import trace_all
 from vote import Votes
-S=.2; UP=4                                    # drawing units per pixel; templates are traced enlarged for smooth edges
+ONE=PAGE.get('staff_only'); S=.2; UP=4                                    # drawing units per pixel; templates are traced enlarged for smooth edges
 KEEP={'ignore','diamond2','arpeggio','natural','fermata'}; shapes=[]; arc=[]
 ink,geo,P=symbols.run(); hidden=json.load(open(work('bars.json')))['hidden_heads']
 hidden=[(q,x,next((Y for u,v,Y in PAGE['vectorize'].get('heights',[]) if abs(x-u)<20 and abs(y-v)<30),y)) for q,x,y in hidden]      # heights: [x, y, right y], where the paper bends and a head would be drawn a step off
@@ -139,7 +139,7 @@ for (kind,n,size),p in groups.items():
         if not size: o=outline(np.minimum(1,symbols.mean(sorted(big,key=lambda i:-i['h']))*1.6))
         pos=[locate(i,o[0]) for i in q]
     else: pos=[locate(i,o[0]) for i in p]
-    if n in('half','whole','sharp','flat','H','P','clef') and len(p)>1:             # fill the cuts of one print from the others
+    if (n in('half','whole','sharp','flat','H','P','clef') or kind=='staff' and re.fullmatch(r'f\d|common',n)) and len(p)>1:             # fill the cuts of one print from the others
         hh,ww=o[0].shape; box=(-(ww//2)-8,-(hh//2)-8,ww//2+8,hh//2+8); Q=[]
         for i,(x,y) in zip(p,pos):
             oth=ink.copy(); oth[i['y']:i['y']+i['h'],i['x']:i['x']+i['w']]&=1-i['img']; L=sysm[i['sys']]['lines']; gap=(L[4]-L[0])/4
@@ -155,7 +155,7 @@ for (kind,n,size),p in groups.items():
     if kind=='tab':                                                  # same height above every string
         ref=[sysm[i['sys']]['lines'][4+i['line']] for i in p]; off=np.median([y-r for (_,y),r in zip(pos,ref)]); pos=[(x,r+off) for (x,_),r in zip(pos,ref)]
     elif n=='clef':                                                  # same place on every staff
-        ref=[sysm[i['sys']]['lines'][3] for i in p]; print('  clef shifts',[(round(x),round(y-r)) for (x,y),r in zip(pos,ref)]); off=np.median([y-r for (_,y),r in zip(pos,ref)]); mx=np.median([x for x,_ in pos]); pos=[(mx,r+off) for r in ref]
+        ref=[sysm[i['sys']]['lines'][3] for i in p]; print('  clef shifts',[(round(x),round(y-r)) for (x,y),r in zip(pos,ref)]); off=np.median([y-r for (_,y),r in zip(pos,ref)]); pos=[(np.median([u for u,_ in pos if abs(u-x)<150]),r+off) for (x,_),r in zip(pos,ref)]      # a row that starts further in keeps its own
     elif n in('head','half','grace'):                                # exactly on its line or space
         q=[]
         for (x,y),i in zip(pos,p):
@@ -250,7 +250,77 @@ def lost_heads():
 if PAGE['vectorize'].get('unstick') and head: hidden+=list(lost_heads())
 # heads inside clumps: clear a rim around the head, but keep what a flag or slur needs to stay attached
 ties=[]
-for _ in range(3) if PAGE.get('by_hand') else ():                    # each one found helps its neighbours
+# staff without TAB: digits and hollow heads lie on the lines and lose more when those are taken out. What no pile knew is held against the photo itself, away from the lines: black where the template is, white in and around it
+def compare():
+    g0=cv2.imread(work('gray.png'),0); dark=(g0<np.percentile(g0,80)*.62).astype(np.float32); free=np.ones_like(dark); free[-1:]=0
+    for q,s in enumerate(sysm):
+        L=s['lines']; g=(L[4]-L[0])/4
+        for k in range(-5,11): Y=int(L[0]+k*g); free[Y-6:Y+7]=0 if 0<=k<5 else free[Y-6:Y+7]
+        for v in s['stems']: free[int(v['t']):int(v['u']),int(v['x'])-7:int(v['x'])+8]=0
+    def score(m,x,y):
+        m=np.pad(m,9).astype(np.uint8); core=cv2.erode(m,np.ones((5,5),np.uint8)); core=core if core.sum()>m.sum()*.2 else m; white=(cv2.dilate(m,np.ones((7,7),np.uint8))==0)&(cv2.dilate(m,np.ones((19,19),np.uint8))>0)
+        a,b=int(round(y-m.shape[0]/2)),int(round(x-m.shape[1]/2)); w=(slice(a,a+m.shape[0]),slice(b,b+m.shape[1])); d,f=dark[w],free[w]
+        if d.shape!=m.shape or (f*core).sum()<core.sum()*.35: return 0,0
+        return float((d*f*core).sum()/(f*core).sum()),1-float((d*f*white).sum()/max(1,(f*white).sum()))
+    return score
+def core_of(o): m=np.uint8(o[0]>.5); ys,xs=np.nonzero(m); return m[ys.min():ys.max()+1,xs.min():xs.max()+1],((xs.min()+xs.max()+1)/2-(o[2][0]+.5 if len(o)>2 else m.shape[1]/2),(ys.min()+ys.max()+1)/2-(o[2][1]+.5 if len(o)>2 else m.shape[0]/2))
+def wipe(m,x,y,rim=13):
+    m=np.pad(m,14).astype(np.uint8); a,b=int(round(y-m.shape[0]/2)),int(round(x-m.shape[1]/2)); z=cv2.morphologyEx(m,cv2.MORPH_CLOSE,np.ones((25,25),np.uint8)); rest[a:a+m.shape[0],b:b+m.shape[1]]&=1-cv2.dilate(z,np.ones((rim,rim),np.uint8))
+def lost_hollow():
+    global count
+    score=compare(); known=[(q,x,y,'half') for q,x,y in heads]+[(i['sys'],i['cx'],i['cy'],'whole') for ps in P['staff'] for i in ps if i['name']=='whole']
+    for n in('half','whole'):
+        if n not in looks_of: continue
+        m,(dx,dy)=core_of(looks_of[n]); fine=[]
+        for q,u,v,w in known:
+            L=sysm[q]['lines']; g=(L[4]-L[0])/4
+            if w!=n: continue
+            for k in range(-9,10):
+                y=L[4]-round((L[4]-v)/(g/2)+k)*g/2+(hoff or 0)
+                for x in range(int(u-g*1.4),int(u+g*1.4)+1,3):
+                    if any(a==q and abs(b-x)<g*.7 and abs(c-y)<g*.4 for a,b,c,_ in known): continue
+                    a,b=score(m,x+dx,y+dy)
+                    if a>.8 and b>.62: fine.append((a+b,q,x,y))
+        for c,q,x,y in sorted(fine,reverse=True):
+            g=(sysm[q]['lines'][4]-sysm[q]['lines'][0])/4
+            if any(a==q and abs(b-x)<g*.75 and abs(d-y)<g*.75 and (abs(b-x)<g*.7 and abs(d-y)<g*.4 or np.hypot(b-x,d-y)<g*.8) for a,b,d,_ in known): continue
+            known.append((q,x,y,n)); wipe(m,x+dx,y+dy); sym.append(place(looks_of[n],x,y)); count+=1; print(f'  one more {n}, system {q+1}: {x:.0f},{y:.0f} ({c/2:.0%})')
+            if n=='half': heads.append((q,float(x),float(y)))
+def lost_digits():
+    global count
+    score=compare(); g=(sysm[0]['lines'][4]-sysm[0]['lines'][0])/4; digits={n:(core_of(o),o) for n,o in looks_of.items() if re.fullmatch(r'f[02-9]',n)}      # not the 1: an i or a scrap of a stem looks like it
+    seen=[]
+    for x,y,w,h,a in cv2.connectedComponentsWithStats(cv2.morphologyEx(rest,cv2.MORPH_CLOSE,np.ones((15,15),np.uint8)))[2][1:]:
+        if not(g*.2<w<g*1.1 and g*.45<h<g*1.35): continue
+        best=(0,)
+        for n,((m,(dx,dy)),o) in digits.items():
+            for v in range(int(y+h/2-g*.3),int(y+h/2+g*.3),3):
+                for u in range(int(x+w/2-g*.25),int(x+w/2+g*.25),3):
+                    a,b=score(m,u,v); best=max(best,(min(a,b)+(a+b)/9,n,u,v))
+        if best[0]<1.1: continue
+        c,n,u,v=best; (m,(dx,dy)),o=digits[n]
+        if any(abs(u-a)<g*.4 and abs(v-b)<g*.5 for a,b in seen): continue
+        seen.append((u,v)); wipe(m,u,v); sym.append(place(o,u-dx,v-dy)); count+=1; print(f'  one more {n}: {u},{v} ({c:.2f})')
+def rings():
+    """string numbers in a circle: the circle is drawn as one, the number stays"""
+    global count
+    score=compare(); g=(sysm[0]['lines'][4]-sysm[0]['lines'][0])/4; got=[]
+    def ring(R,t): n=int(R)+3; Y,X=np.mgrid[-n:n+1,-n:n+1]; d=np.hypot(X,Y); return np.uint8(abs(d-R)<t/2)
+    for x,y,w,h,a in cv2.connectedComponentsWithStats(cv2.morphologyEx(rest,cv2.MORPH_CLOSE,np.ones((15,15),np.uint8)))[2][1:]:
+        if not(g*.9<w<g*2 and g*.5<h<g*2): continue
+        best=max((min(score(ring(R,5),u,v)),R,u,v) for R in range(int(g*.52),int(g*.75),2) for v in range(int(y+h/2-g*.45),int(y+h/2+g*.45),3) for u in range(int(x+w/2-g*.25),int(x+w/2+g*.25),3))
+        _,R,u,v=best; m=ring(R,5); Y,X=np.mgrid[-(m.shape[0]//2):m.shape[0]//2+1,-(m.shape[1]//2):m.shape[1]//2+1]; part=(np.degrees(np.arctan2(Y,X))%360)//45
+        if best[0]<.7 or min(score(m,u,v)[0] if (z:=m*(part==k)).sum()==0 else score(z,u,v)[0] or 1 for k in range(8))<.6: continue      # closed all around: not a C
+        if any(np.hypot(u-a,v-b)<g for _,a,b in heads) or not any(s['lines'][0]-g*4<v<s['lines'][4]+g*4.2 for s in sysm): continue
+        got.append(best)
+    if not got: return
+    R=float(np.median([b[1] for b in got])); k=lambda r:[('M',[(r,0)]),*[('C',[(r*a,r*b) for a,b in z]) for z in(((1,.5523),(.5523,1),(0,1)),((-.5523,1),(-1,.5523),(-1,0)),((-1,-.5523),(-.5523,-1),(0,-1)),((.5523,-1),(1,-.5523),(1,0)))],('Z',[])]
+    back=lambda r:[('M',[(r,0)]),*[('C',[(r*a,-r*b) for a,b in z]) for z in(((1,.5523),(.5523,1),(0,1)),((-.5523,1),(-1,.5523),(-1,0)),((-1,-.5523),(-.5523,-1),(0,-1)),((.5523,-1),(1,-.5523),(1,0)))],('Z',[])]
+    o=(ring(R,6),k(R+3)+back(R-3))
+    for c,_,u,v in got: m=np.pad(ring(R,16),12); a,b=v-m.shape[0]//2,u-m.shape[1]//2; rest[a:a+m.shape[0],b:b+m.shape[1]]&=1-m; sym.append(place(o,u,v)); count+=1
+    print(f'  {len(got)} circles drawn, radius {R:.0f}')
+if ONE: lost_hollow(); lost_digits(); rings()
+for _ in range(3) if PAGE.get('by_hand') or PAGE.get('staff_only') else ():                    # each one found helps its neighbours
     ties+=[(q,x,y) for q,x,y in map(tuple,hidden) if (q,x,y) not in ties and (told(q,x,y) or symbols.tied(ink,q,x,y,sysm[q]['lines'],diamonds+ties))]
 for q,x,y in hidden:
     dia=(q,x,y) in ties
@@ -273,7 +343,7 @@ def lost_diamonds():
             if w.shape!=D.shape or w[D].mean()<.97 or any(g==q and (abs(a-x)<gap*.65 and abs(b-y)<gap*.45 or np.hypot(a-x,b-y)<gap*.72) for g,a,b in heads+diamonds): continue
             best=max(best,(float(w[D].mean()-w[C].mean())-abs(x-u)/gap*.01,x,y))
         if len(best)>1: yield q,*best[1:]
-if PAGE.get('by_hand') and 'diamond' in looks_of and PAGE['vectorize'].get('unstick'):
+if (PAGE.get('by_hand') or PAGE.get('staff_only')) and 'diamond' in looks_of and PAGE['vectorize'].get('unstick'):
     for q,x,y in lost_diamonds():
         o=looks_of['diamond']; r=np.zeros_like(rest); h,w=o[0].shape; r[int(y-h/2):int(y-h/2)+h,int(x-w/2):int(x-w/2)+w]=o[0]; rest&=1-cv2.dilate(r,np.ones((15,15),np.uint8)); sym.append(place(o,x,y)); count+=1; diamonds.append((q,x,y)); print(f'  one more diamond, system {q+1}: {x:.0f},{y:.0f}')
     heads+=[(q,x,sysm[q]['lines'][4]-round((sysm[q]['lines'][4]-y)/(g:=(sysm[q]['lines'][4]-sysm[q]['lines'][0])/8))*g+hoff) for q,x,y in diamonds if not any(d==q and abs(x-a)<9 and abs(y-b)<18 for d,a,b in heads)]      # they need ledger lines and stems like any other
@@ -281,7 +351,7 @@ if PAGE.get('by_hand') and 'diamond' in looks_of and PAGE['vectorize'].get('unst
 old=[]; want=[]
 for q,s in enumerate(sysm):
     L=s['lines']; T=L[5:]; bottom=int(T[0]-(T[5]-T[0])/5*.6); gap=(L[4]-L[0])/4; led=ink&(1-symbols.strip_ledgers(ink,s,bottom)); led[:int(L[0]-4*gap)]=0; led[bottom:]=0
-    Y=np.arange(len(ink)); led[np.min([abs(Y-L[4]-k*gap) for k in(*range(-10,-4),*range(1,7))],0)>gap*.16]=0      # a flat stretch of a slur is as thin, but not where ledger lines are
+    Y=np.arange(len(ink)); led[np.min([abs(Y-L[4]-k*gap) for k in(*range(-10,-4),*range(1,7))],0)>gap*(.36 if ONE else .16)]=0      # a flat stretch of a slur is as thin, but not where ledger lines are
     st=cv2.connectedComponentsWithStats(led)[2][1:]; old+=[w for x,y,w,h,a in st if w>gap*1.4]
     for sq,x,y in heads:
         if sq!=q: continue
@@ -298,7 +368,7 @@ for x,Y in want:
 n_,l,s_,c_=cv2.connectedComponentsWithStats(rest)
 for i in range(1,n_):                                                # a printed one that ran at a slant: drawn above, so its trace goes
     x,y,w,h=s_[i,:4]
-    if gap*.8<w<half*2.2 and h<gap*.25 and any(abs(c_[i][0]-u)<gap*.3 and abs(c_[i][1]-v)<gap*.2 for u,v in got): rest[l==i]=0
+    if gap*.8<w<half*2.2 and h<gap*.25 and any(abs(c_[i][0]-u)<gap*.3 and abs(c_[i][1]-v)<gap*(.45 if ONE else .2) for u,v in got): rest[l==i]=0
 for q,x,y in graces:                                                 # a grace note's are shorter; only where the page shows one
     L=sysm[q]['lines']; gap=(L[4]-L[0])/4; a,b=int(x-gap*.5),int(x+gap*.5)
     for Y in [L[0]-k*gap for k in range(1,6) if y<L[0]-k*gap+gap*.3]+[L[4]+k*gap for k in range(1,6) if y>L[4]+k*gap-gap*.3]:
@@ -403,6 +473,8 @@ right=max(b for s in sysm for b in s['bars'])      # a short last row ends earli
 for i in range(1,n_):
     x,y,w,h,a=st[i]
     if w<18 and h>w and any(abs(x+w/2-u)<12 and t-9<y and y+h<b+9 for u,t,b in stems): lut[i]=0; continue      # leftover of a stem
+    if ONE and max(w,h)<gap*.45 and any(abs(x+w/2-u)<16 and t-9<y and y+h<b+9 for u,t,b in stems): lut[i]=0; continue      # the same where a staff line crossed it
+    if ONE and w<gap*1.1 and h<gap*.3 and any(abs(x+w/2-X)<gap*.4 and abs(y+h/2-Y)<gap*.9 for _,X,Y in heads): lut[i]=0; continue      # rim of a head above ledger lines that are not spaced like the staff
     # the piece of stem between two heads of a chord (its head lies on it or beyond it; the leg of a P or H starts after the head): join it to its stem as one straight line
     near=[(u,t,b) for u,t,b in stems if w<28 and h>w and abs(x+w/2-u)<12 and (0<=y-b<gap*1.2 and any(abs(X-u)<gap*.9 and Y-b>gap*.6 and y-gap*.2<Y<y+h+gap*1.3 for _,X,Y in heads) or 0<=t-y-h<gap*1.2 and any(abs(X-u)<gap*.9 and t-Y>gap*.6 and y-gap*1.3<Y<y+h+gap*.2 for _,X,Y in heads))]
     if near:

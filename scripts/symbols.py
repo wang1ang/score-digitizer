@@ -51,11 +51,14 @@ def whole(ink,geo,s):
     return l,st,one,mid,[y-min(T,key=lambda t:abs(t-y)) for y in mid],[st[i,3]/g for i in one]
 
 def cut(ink,geo):
-    digits=[];staff=[]; W=[whole(ink,geo,s) for s in geo['systems']]; hs=sum((w[5] for w in W),[])
+    digits=[];staff=[]; ONE=PAGE.get('staff_only'); W=[] if ONE else [whole(ink,geo,s) for s in geo['systems']]; hs=sum((w[5] for w in W),[])
     tall=len(hs)>8 and (np.median(hs)>.97 or len(hs)<25)      # digits as tall as the space between strings: no gap to cut along (nor to be found with only a few digits), so whole digits go to their string
     if tall: shift=int(round(np.median(sum((w[4] for w in W),[]))))
     for q,s in enumerate(geo['systems']):
-        L=s['lines']; T=L[5:]; g=(T[5]-T[0])/5; gap=(L[4]-L[0])/4; left=geo['left']
+        L=s['lines']; gap=(L[4]-L[0])/4; left=geo['left']
+        if ONE:
+            clean=strip_ledgers(ink,s,int(L[5])); top=max(0,int(L[0]-(PAGE['vectorize'].get('above') or 4.2*gap))); staff+=parts(clean[top:int(L[5]),left-10:],left-10,top,60,q,'staff'); continue
+        T=L[5:]; g=(T[5]-T[0])/5
         # TAB: digits sit slightly below their string; find that shift from the page itself
         rows=ink[int(T[0]-g):int(T[5]+g),left+20:].sum(1); of=np.arange(-14,15)
         prof=[sum(rows[int(g+k*g+g/2+o)-3:int(g+k*g+g/2+o)+4].sum() for k in range(-1,6) if g+k*g+g/2+o-3>=0) for o in of]
@@ -268,7 +271,7 @@ def unstick(ink,ps,geo):
             v,n=max((overlap(o,dict(img=m)),n) for n,(_,m) in model.items())
             if v>=LEFT: o['name']=n; model[n][0].append(o)
             else: todo.append(o); ps.append([o])
-    if not PAGE.get('by_hand') or any(' g' in ' '+t for b in BARS for t in b['tab']): small_heads(ink,ps,geo)      # the notes say when there are no grace notes
+    if not PAGE.get('by_hand') or any(' g' in ' '+t for b in BARS or [{'tab':[' g']}] for t in b['tab']): small_heads(ink,ps,geo)      # the notes say when there are no grace notes
     ps[:]=[p for p in ps if p]
 
 def library(P):
@@ -288,7 +291,7 @@ def sheet(all_piles,path):
     cv2.imwrite(path,np.vstack([np.hstack(cells[i:i+9]) for i in range(0,len(cells),9)]))
 
 def run():
-    ink,geo=load(); d,s=cut(ink,geo); P=dict(tab=piles(d),staff=piles(s)); named(P); PAGE.get('by_hand') and by_notes(P['tab'],geo); loose(ink,P['staff'])
+    ink,geo=load(); d,s=cut(ink,geo); P=dict(tab=piles(d),staff=piles(s)); named(P); PAGE.get('by_hand') and P['tab'] and by_notes(P['tab'],geo); loose(ink,P['staff'])
     if PAGE['vectorize'].get('unstick'): unstick(ink,P['staff'],geo)
     shapes(ink,P['staff'],geo); library(P); sheet(P,work('piles.png')); return ink,geo,P
 if __name__=='__main__':

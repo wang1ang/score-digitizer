@@ -6,7 +6,7 @@ import json,sys
 import cv2,numpy as np
 from scipy.ndimage import map_coordinates
 from page import PAGE,SRC,photo,work
-CAP=.35
+CAP=.35; ONE=PAGE.get('staff_only')      # five lines a row, no TAB
 def load(zoom):
     im=photo('find-photo.jpg',zoom); g=cv2.cvtColor(im,cv2.COLOR_BGR2GRAY)
     bg=cv2.medianBlur(cv2.resize(cv2.morphologyEx(g,cv2.MORPH_CLOSE,np.ones((41,41))),None,fx=.25,fy=.25),31); bg=cv2.resize(bg,(g.shape[1],g.shape[0])).astype(float)
@@ -23,6 +23,8 @@ def systems(D,x,far):
         for s in np.arange(17,28.1,.5):
             five=[at(k*s) for k in range(5)]; gap5=sum(at((k+.5)*s) for k in range(4))/4
             if np.max(sum(five)/5-gap5)<.03: continue
+            if ONE:
+                v=np.minimum(np.sort(five,0)[:2].mean(0)+np.mean(five,0)-gap5,.6)-np.maximum(at(-s),at(5*s)); m=v>best; best[m]=v[m]; arg[m]=[s,s,0,sl]; continue
             for r in (1.16,1.2,1.24,1.28,1.32):
                 z=s*r; C6=np.array([at(k*z) for k in range(6)]); low6=np.sort(C6,0)[:3].mean(0)+C6.mean(0)-sum(at((k+.5)*z) for k in range(5))/5
                 low5=np.sort(five,0)[:2].mean(0)+np.mean(five,0)-gap5
@@ -58,6 +60,10 @@ def follow(D,x0,t0,s0,n,sl0,d):
         else: miss=0; t=.4*tp+.6*c[1]; s=.7*s+.3*c[2]; dark.append(here)
         pts.append((x,t,s))
     return pts[:len(pts)-miss] if miss else pts,float(np.median(dark))
+def ruled(F,D,q):
+    """staff only: long lines with white between them, and no table top, picture or small example in the text"""
+    x,t,s,_,_,sl,_=q; P=np.array(sorted(sum((follow(D,x,t,s,5,sl,d)[0] for d in(-4,4)),[]))); at=lambda o:np.array([map_coordinates(F,[P[:,1]+(j+o)*P[:,2],P[:,0]],order=1) for j in range(5)])
+    return np.ptp(P[:,0])>.2*D.shape[1] and (at(0)-.5*(at(.4)+at(-.4))>.04).mean()>.6
 def shifted(D,pts,n):
     """the same as settle, all along the row: beams next to where it starts may look like one more line. Only for staves: a TAB is full of digits and has no such beams"""
     P=np.array(sorted(pts))[::4]; a=np.arange(-3,3.1,1)[:,None]; dark=lambda j:float(np.median(map_coordinates(D,[P[:,1]+j*P[:,2]+a,np.broadcast_to(P[:,0],(7,len(P)))],order=1).max(0)))
@@ -145,11 +151,12 @@ def find(zoom):
     for o in sorted(S,key=lambda q:-q[-1]):                      # a TAB and the staff of the next row are no row: rows do not overlap
         if all(o[1]>r[1]+r[4]+5*r[3] or r[1]>o[1]+o[4]+5*o[3] for r in kept): kept.append(o)
     S=kept
+    if ONE: S=[q for o in kept for t in [settle(D,o[0],o[1],o[2],5,o[5])] for q in [(o[0],t+o[2]*shifted(D,sum((follow(D,o[0],t,o[2],5,o[5],d)[0] for d in(-4,4)),[]),5),*o[2:])] if ruled(F,D,q)]
     for i,(x,t,s,z,q,sl,_) in enumerate(sorted(S,key=lambda q:q[1])):
-        for tt,ss,k in((t,s,5),(t+q,z,6)):
+        for tt,ss,k in((t,s,5),(t+q,z,6))[:1 if ONE else 2]:
             tt=settle(D,x,tt,ss,k,sl); tt+=ss*shifted(D,sum((follow(D,x,tt,ss,k,sl,d)[0] for d in(-4,4)),[]),k) if k==5 else 0; seeds.append([x,round(tt),round(ss,1),k])
             for e,d in enumerate((-4,4)): p,_=follow(D,x,tt,ss,k,sl,d); q_,w=stops(F,G,p,k,d//4,i); E[e]+=q_; B[e]+=[w] if w and len(w[0])>41 else []; [cv2.circle(im,(int(x_),int(y+j*g)),2,(0,0,255),-1) for x_,y,g in p[::3] for j in range(k)]
-    out=[]; ends=[None]*(len(seeds)//2); short=set()
+    out=[]; ends=[None]*(len(seeds)//(1 if ONE else 2)); short=set()
     for e,d in zip(E,(-1,1)):
         while True:
             p,bars,share=edge([q for q in e if q[3] not in short],d)
@@ -166,13 +173,18 @@ def find(zoom):
         for i in range(len(ends)):                                # stops for good far from the edge: a short row
             far=[b or x for x,y,b,q,last in E[1] if q==i and last and x<np.interp(y,R[:,1],R[:,0])-200]
             if len(far)>2 and np.ptp(far)<25: ends[i]=round(float(np.median(far)),1)
-    cv2.imwrite(work('find.jpg'),im); return seeds,out,ends,zoom
+    begins=[None]*len(ends); L=out[0][0]
+    if ONE and L is not None:
+        for i in range(len(ends)):                                # the first row of a part stands in, its name is before it
+            off=[(x-np.interp(y,L[:,1],L[:,0]),x) for x,y,b,q,_ in E[0] if q==i]; m=min(off,default=(0,0))[0]; far=[x for o,x in off if o<m+25]
+            if m>100 and len(far)>1: begins[i]=round(float(np.median(far)),1)
+    cv2.imwrite(work('find.jpg'),im); return seeds,out,ends,begins,zoom
 def wide(P):
     """length of the staves in line gaps"""
     return round(float(np.median([(np.interp(y,*np.array(P['right_edge'])[:,::-1].T)-np.interp(y,*np.array(P['left_edge'])[:,::-1].T))/s for x,y,s,n in P['seeds'] if n==5]))) if {'left_edge','right_edge'}<=set(P) else 103
 def photo_height(): return cv2.imread(work('find-photo.jpg'),0).shape[0]
 if __name__=='__main__':
-    P={} if '--fresh' in sys.argv else PAGE.get('dewarp',{}); seeds,out,ends,zoom=find(P.get('zoom',1) if 'seeds' in P else None); names=('left_edge','right_edge')
+    P={} if '--fresh' in sys.argv else PAGE.get('dewarp',{}); seeds,out,ends,begins,zoom=find(P.get('zoom',1) if 'seeds' in P else None); names=('left_edge','right_edge')
     if '--test' in sys.argv:
         print(PAGE['title'],len(seeds),'staves, by hand',len(P['seeds']),'; short rows',ends,'by hand',P.get('row_ends'))
         for name,(p,bars,share,bent) in zip(names,out):
@@ -187,10 +199,11 @@ if __name__=='__main__':
         if p is None or share<.6: print(name,'is not clear: set it by hand in page.json, see find.jpg'); continue
         P[name]=[[round(float(x),1),round(float(y),1)] for x,y in p]; P['exact_edges']=True; print(name,'found,','bar lines' if bars else 'the fold',f'({share:.0%} of the staves)')
     if any(ends) and 'row_ends' not in P: P['row_ends']=ends; print('short rows:',ends)
+    if any(begins) and 'row_starts' not in P: P['row_starts']=begins; print('rows that start further in:',begins)
     L,R=(np.array(sorted(P[k],key=lambda q:q[1]),float) if k in P else None for k in names); (_,lbar,_,lt),(_,rbar,_,rt)=out
-    fold='right' if rt>max(.03,1.5*lt) or not rbar and R is not None else 'left' if lt>max(.03,1.5*rt) or not lbar else None; print('fold on the',fold or '? (flat page)')
+    fold='right' if rt>max(.03,1.5*lt) or not rbar and R is not None else 'left' if lt>max(.03,1.5*rt) or not lbar and not ONE else None; print('fold on the',fold or '? (flat page)')      # staff only: there is no line at the start of the rows
     if fold=='right' and not {'bend','spine'}&set(P): P['bend']='auto' if zoom==1 else [[0,1],[3000,1]]      # in the book in small print the rows end well before the fold
-    if fold=='left' and not lbar and 'head' not in P:             # the row starts are out of sight: another page of the piece has them, the same one for all; not the first page, which also has the time signature
+    if fold=='left' and not lbar and not ONE and 'head' not in P:             # the row starts are out of sight: another page of the piece has them, the same one for all; not the first page, which also has the time signature
         o=[(q['part'],d.name) for d in SRC.parent.iterdir() if (d/'page.json').exists() for q in [json.loads((d/'page.json').read_text())] if q.get('piece')==PAGE.get('piece') and q.get('part',1)>1 and d.name!=SRC.name and 'left_edge' in q.get('dewarp',{}) and 'head' not in q['dewarp']]
         if o: P['head']=min(o)[1]; print('row starts are hidden in the fold: taken from',P['head'])
         else: print('row starts are hidden in the fold: do another page of the piece first, or give its name as "head"')
@@ -198,4 +211,4 @@ if __name__=='__main__':
     for k,e,o in(('gutter',L,-42 if lbar else 1),('gutter_right',R,25 if rbar else 2)):      # beyond this is the next page
         if k not in P and e is not None and 'spine' not in P: P[k]=[[round(x+o,1),y] for x,y in [[on(e[:4],0),0],*e.tolist(),[on(e[-4:],9999),9999]]]
     P.setdefault('width',wide(P) if zoom!=1 else 103); P.setdefault('margins',[1.5 if P['seeds'][0][1]>.23*photo_height() else .75,.5])
-    PAGE['dewarp']=P; (SRC/'page.json').write_text(json.dumps(PAGE,ensure_ascii=False,indent=1)+'\n'); print(len(seeds)//2,'rows; look at',work('find.jpg'))
+    PAGE['dewarp']=P; (SRC/'page.json').write_text(json.dumps(PAGE,ensure_ascii=False,indent=1)+'\n'); print(len(seeds)//(1 if ONE else 2),'rows; look at',work('find.jpg'))
