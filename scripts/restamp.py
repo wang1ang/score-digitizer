@@ -8,6 +8,7 @@ from vote import Votes
 S=.2; UP=4                                    # drawing units per pixel; templates are traced enlarged for smooth edges
 KEEP={'ignore','diamond2','arpeggio','natural','fermata'}; shapes=[]; arc=[]
 ink,geo,P=symbols.run(); hidden=json.load(open(work('bars.json')))['hidden_heads']
+hidden=[(q,x,next((Y for u,v,Y in PAGE['vectorize'].get('heights',[]) if abs(x-u)<20 and abs(y-v)<30),y)) for q,x,y in hidden]      # heights: [x, y, right y], where the paper bends and a head would be drawn a step off
 rest=ink.copy(); view=np.zeros_like(ink)
 def outline(m,anchor=None):
     """average look -> (mask, path relative to its centre, or to the anchor pixel)"""
@@ -96,11 +97,13 @@ def trim(i):
     while b-a>34 and thin(b-1): b-=1
     return i if (a,b)==(0,m.shape[1]) or b-a<30 else {**i,'x':i['x']+a,'w':b-a,'img':m[:,a:b]}
 votes=Votes(ink,geo); sym=[];lines=[]; sysm=geo['systems']; looks={}; groups={}; best={}; heads=[]; looks_of={}
+least={n:min(i['h'] for p in P['staff'] for i in p if i['name']==n) for n in('rest','rest8') if any(p[0]['name']==n for p in P['staff'])}
 for kind,ps in P.items():
     for p in ps:
         n=p[0]['name']
         if n is None or n in KEEP: continue
         size='small' if kind=='tab' and not(p[0]['name']=='5' and p[0]['h']>53 and trim(p[0])['w']>=40) and (p[0]['h']<58 or p[0]['h']<62 and p[0]['w']<40) else ''
+        if n in least and p[0]['h']>least[n]*1.2: size='large'         # the rests between the strings are larger than those on the staff
         groups.setdefault((kind,n,size),[]).extend(p); best.setdefault((kind,n,size),p)     # piles come largest first
 def fermata(p):
     """the bow of a fermata: all prints, upside-down ones turned, both halves alike"""
@@ -128,7 +131,7 @@ for (kind,n,size),p in groups.items():
     if n=='flat':
         for i in p: whole_flat(i)
     o=ellipse(symbols.mean(p)) if n in('head','grace') else outline(symbols.mean(best[kind,n,size] if n in ('H','P') else [i for i in p if len(p)>3 or i['w']>.82*max(j['w'] for j in p)]))   # a damaged letter takes the look of the good ones; of two or three prints, one squeezed by the fold does not count
-    if size and (kind,n,'') in groups:                               # grace-note number: the same digit, smaller; its own prints are too few to see past the string
+    if size=='small' and (kind,n,'') in groups:                               # grace-note number: the same digit, smaller; its own prints are too few to see past the string
         big=symbols.mean(groups[kind,n,'']); small=[i['h'] for (k_,_,z),g in groups.items() if k_=='tab' and z for i in g]
         o=outline(cv2.resize(big,None,fx=(f:=np.median(small)/np.median([i['h'] for i in groups[kind,n,'']])),fy=f,interpolation=cv2.INTER_AREA))
     if n=='5' and kind=='tab':                                       # the string runs along its strokes: cut off what sticks out, and a stroke broken by it in half of the prints still counts
@@ -166,24 +169,114 @@ for (kind,n,size),p in groups.items():
         if n in('head','half'): L=sysm[i['sys']]['lines']; give_back(i,x,y,(L[4]-L[0])/4)
     print(f'  {kind} {n} {size} x{len(p)}')
 letters=PAGE['vectorize'].get('letters',[])      # letters that ran into each other or into a line: [row, letter, x, y], drawn with the look of the others
+if 'diamond' not in looks_of and PAGE['vectorize'].get('diamonds'):      # none stands alone on this page
+    g=(sysm[0]['lines'][4]-sysm[0]['lines'][0])/4; Y,X=np.mgrid[-50:51,-50:51]; looks_of['diamond']=outline((abs(X)/(g*.7)+abs(Y)/(g*.66)<1).astype(np.float32))
+# damped notes on the staff: lines, a stem and the string through the middle leave only crumbs of them. Both strokes are black and all around them is white: nothing else on a page looks like that
+def crosses():
+    b=np.load(work('before.npy')).astype(bool).astype(np.float32); Y,X=np.mgrid[-40:41,-40:41]; F=lambda m,k:cv2.filter2D(m,-1,k.astype(np.float32),borderType=cv2.BORDER_CONSTANT)
+    for q,s in enumerate(sysm):
+        L=s['lines'][:5]; gap=(L[4]-L[0])/4; u,v=np.minimum(abs(X),abs(Y)),np.maximum(abs(X),abs(Y)); side=abs(X)>7; top=max(0,int(L[0]-gap*4)); w=b[top:int(L[4]+gap*5)]
+        arm=(np.minimum(abs(X-Y),abs(X+Y))<gap*.07)&(v<gap*.38)&side; off=((u<gap*.16)&(v<gap*.5)&(v>gap*.27)|(abs(abs(X)-gap*.55)<4)&(abs(Y)<gap*.5))&side
+        free=np.ones_like(w)
+        for l in L: free[int(l-top)-6:int(l-top)+7]=0
+        fit=F(w,arm)/arm.sum()-F(w*free,off)/np.maximum(1,F(free,off)); far=F(w,far_:=(np.hypot(abs(X)-gap*.5,abs(Y)-gap*.65)<gap*.06))/far_.sum(); mine=[]
+        for x in {t['x'] for t in s['stems']}:
+            for k in range(-6,15):
+                y=L[0]+k*gap/2-top; a,c=int(y)-6,int(x)-9; z=fit[max(0,a):a+13,c:c+19]
+                if z.size and z.max()>.55: i,j=np.unravel_index(z.argmax(),z.shape); mine.append((-z.max(),float(c+j),float(L[0]+k*gap/2),far[max(0,a)+i,c+j]>.8))
+        kept=[]
+        for c,x,y,big in sorted(mine):
+            if any(abs(x-u)<gap*.7 and abs(y-v)<gap*.7 for u,v in kept) or c>-.8 and not any(abs(x-u)<gap*.25 and gap*.9<abs(y-v)<gap*1.1 for u,v in kept): continue      # those stacked close together share their corners
+            kept.append((x,y)); yield q,'X' if big else 'x',x,y
+if PAGE['vectorize'].get('crosses'):
+    letters=list(letters)+(more:=list(crosses())); print(f'  crosses on the staff: {len(more)}, {sum(n=="X" for q,n,x,y in more)} of them large')
+for n,wide,tall,thick in(('x',.47,.47,.1),('X',.8,1.02,.16)):
+    if n in looks_of or not any(m==n for q,m,x,y in letters): continue
+    g=(sysm[0]['lines'][4]-sysm[0]['lines'][0])/4; Y,X=np.mgrid[-70:71,-70:71]; looks_of[n]=outline(((np.minimum(abs(X-Y*wide/tall),abs(X+Y*wide/tall))<g*thick)&(abs(X)<g*(wide+(.06 if n=='X' else 0)))&(abs(Y)<g*tall)).astype(np.float32))
 for q,n,x,y in letters:
     a,b=looks_of[n][0].shape; rest[int(y-a/2-8):int(y+a/2+8),int(x-b/2-6):int(x+b/2+6)]=0; sym.append(place(looks_of[n],x,y)); count+=1
+def cross_stems():
+    """from the beam to the last cross of a column; and what was drawn as a slur from the arm of one cross to that of the next is none"""
+    before=np.load(work('before.npy'))>0; n=0
+    for q,s in enumerate(sysm):
+        gap=(s['lines'][4]-s['lines'][0])/4; mine=[(x,y) for g,_,x,y in more if g==q]
+        for x in sorted({x for x,y in mine}):
+            if any(x-gap*.3<u<x for u,_ in mine): continue
+            col=[y for u,y in mine if 0<=u-x<gap*.3]; tops=[t for b in s['beams'] if b['a']-9<x<b['e']+9 and min(col)-gap*6<(t:=np.interp(x,[b['a'],b['e']],[b['ya'],b['ye']]))<min(col)-gap*.4]
+            if not tops: continue
+            t,e=min(tops),max(col); v=[v for v in s['stems'] if abs(v['x']-x)<12 and v['t']<e and v['u']>t]; x=float(np.median([w['x'] for w in v] or [x]))
+            if any(w['t']<t+gap*1.2 and w['u']>e-gap*.6 for w in v) or before[int(t):int(e),int(x-6):int(x+7)].any(1).mean()<.6: continue
+            rest[int(t):int(e),int(x-9):int(x+10)]=0; lines.append(f'M{(x-3.5)*S:.2f} {t*S:.2f}H{(x+3.5)*S:.2f}V{e*S:.2f}H{(x-3.5)*S:.2f}Z'); view[int(t):int(e),int(x-3):int(x+4)]=1; n+=1
+        for x,y in mine:
+            for u,v in mine:
+                if not(abs(y-v)<2 and gap<u-x<gap*3.5): continue
+                w=rest[int(y-gap*.9):int(y+gap*.9),int(x):int(u)]; k,l,st,_=cv2.connectedComponentsWithStats(w)
+                for i in range(1,k):
+                    p,e=st[i,0],u-x-st[i,0]-st[i,2]; piece=st[i,3]<gap*.3 and gap*.3<min(p,e)<gap*.75      # or what a staff line left of it
+                    if max(p,e)<gap*.75 and st[i,3]<gap*.7 or piece: w[l==i]=0; print(f'  no slur between two crosses {x:.0f}-{u:.0f}, y {y:.0f}')
+    print('  stems of crosses drawn on:',n)
+if PAGE['vectorize'].get('crosses'): cross_stems()
 bows=[i for ps in P['staff'] for i in ps if i['name']=='fermata']; nats=[i for ps in P['staff'] for i in ps if i['name']=='natural']
 if bows:
     o,turned=fermata(bows)
     for i,f in zip(bows,turned): lift(i); sym.append(place(o,i['cx'],i['cy'],f)); count+=1
 told=symbols.harmonic(geo); diamonds=[(i['sys'],i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name']=='diamond']
+# several heads of a chord run into one blob: one that was not told apart is as black as the others, and white around it where no neighbour is
+def lost_heads():
+    before=np.pad(np.load(work('before.npy'))>0,80); a0,b0=head[0].shape; pad=lambda m:np.pad(m,((80-a0//2,81-a0+a0//2),(80-b0//2,81-b0+b0//2)))>0
+    o=pad(head[0]); core=cv2.erode(o.astype(np.uint8),np.ones((9,9),np.uint8))>0; near=cv2.dilate(o.astype(np.uint8),np.ones((9,9),np.uint8))>0; ring=(cv2.dilate(o.astype(np.uint8),np.ones((23,23),np.uint8))>0)&~near
+    known=[(q,x,y) for q,x,y in heads]+list(hidden)+diamonds; yy,xx=np.mgrid[-80:81,-80:81]
+    for q,s in enumerate(sysm):
+        L=s['lines']; gap=(L[4]-L[0])/4; mine=[(x,y) for g,x,y in known if g==q]; stems=[v['x'] for v in s['stems']]; found=[]
+        for u,v in list(mine):
+            for k in range(-4,5):
+                y=L[4]-round((L[4]-v)/(gap/2)+k)*gap/2+hoff
+                for x in range(int(u-gap*1.35),int(u+gap*1.35)+1,3):
+                    if any(abs(a-x)<gap*.75 and abs(b-y)<gap*.4 for a,b in mine): continue
+                    if all(any(abs(a-x)<gap*.5 and gap*.3<k*(b-y)<gap*.75 for a,b in mine) for k in(1,-1)): continue      # only where two neighbours meet
+                    w=before[int(y):int(y)+161,int(x):int(x)+161]
+                    if w.shape!=o.shape or w[core].mean()<.955: continue
+                    free=ring&(np.min([abs(yy+y-l) for l in L[:5]],0)>6)
+                    for a,b in mine:
+                        if abs(a-x)<gap*2.4 and abs(b-y)<gap*2.4: free&=~(np.roll(near,(int(round(b-y)),int(round(a-x))),(0,1)))
+                    for a in stems: free&=abs(xx+x-a)>8
+                    if free.sum()<ring.sum()*.12: continue
+                    c=w[free].mean()
+                    if c<.3: found.append((c+2*(1-w[core].mean()),x,y))
+        for c,x,y in sorted(found):
+            if any(abs(a-x)<gap*.75 and abs(b-y)<gap*.4 for a,b in mine): continue
+            x=min([a for a,b in mine if abs(a-x)<14 and abs(b-y)<gap*4.5] or [x],key=lambda a:abs(a-x))      # heads on one side of a stem are in line
+            mine.append((x,y)); print(f'  one more head, system {q+1}: {x:.0f},{y:.0f} ({c:.0%})'); yield q,float(x),float(y)
+if PAGE['vectorize'].get('unstick') and head: hidden+=list(lost_heads())
 # heads inside clumps: clear a rim around the head, but keep what a flag or slur needs to stay attached
+ties=[]
+for _ in range(3) if PAGE.get('by_hand') else ():                    # each one found helps its neighbours
+    ties+=[(q,x,y) for q,x,y in map(tuple,hidden) if (q,x,y) not in ties and (told(q,x,y) or symbols.tied(ink,q,x,y,sysm[q]['lines'],diamonds+ties))]
 for q,x,y in hidden:
+    dia=(q,x,y) in ties
     L=sysm[q]['lines']; g=(L[4]-L[0])/8; y=L[4]-round((L[4]-y)/g)*g+hoff; m=head[0]; r=np.zeros_like(rest)
     a,b=int(round(y-m.shape[0]/2)),int(round(x-m.shape[1]/2)); r[a:a+m.shape[0],b:b+m.shape[1]]=m
     w=(slice(a-60,a+m.shape[0]+60),slice(b-60,b+m.shape[1]+60)); rim=cv2.dilate(r[w],np.ones((25,25),np.uint8)); z=rest[w].copy(); out=z&(1-rim)
     n_,l,s,_=cv2.connectedComponentsWithStats(out); far=np.isin(l,[i for i in range(1,n_) if s[i,4]>60]).astype(np.uint8)
     rest[w]=far|(z&rim&cv2.dilate(far,np.ones((27,27),np.uint8))&(1-cv2.erode(r[w],np.ones((5,5),np.uint8)))) if far.any() else out
-    dia=told(q,x) or told(q,x) is None and any(d==q and abs(x-u)<g*1.6 and abs(y-v)<g*4.2 for d,u,v in diamonds)
+    dia=dia or told(q,x,y) or told(q,x,y) is None and any(d==q and abs(x-u)<g*1.6 and abs(y-v)<g*4.2 for d,u,v in diamonds)
     dia=dia or any(d==q and abs(x-u)<g*1.2 and abs(y-v)<g*4.2 for d,u,v in diamonds) and any(d==q and g*3<x-u<g*20 and abs(y-v)<g*.8 for d,u,v in diamonds)      # tied over from a diamond, below plain notes that begin here
     if dia: diamonds.append((q,x,y))
     sym.append(place(looks_of['diamond'] if dia and 'diamond' in looks_of else head,x,y)); heads.append((q,x,y)); count+=1
+# three diamonds of a chord touch each other: one that was not told apart is as black in the middle as the others and has nothing at its corners
+def lost_diamonds():
+    Y,X=np.mgrid[-40:41,-40:41]; pad=np.pad(ink,60).astype(np.float32)
+    for q,u,v in list(diamonds):
+        gap=(sysm[q]['lines'][4]-sysm[q]['lines'][0])/4; D=abs(X)+abs(Y)<gap*.52; C=(abs(X)+abs(Y)>gap*.8)&(np.maximum(abs(X),abs(Y))<gap*.5); best=(.5,)
+        for x,y in [(u+a,v+k*gap/2) for k in range(-7,8) for a in range(-int(gap*1.35),int(gap*1.35)+1,4)]:
+            w=pad[int(y)+20:int(y)+101,int(x)+20:int(x)+101]
+            if w.shape!=D.shape or w[D].mean()<.97 or any(g==q and (abs(a-x)<gap*.65 and abs(b-y)<gap*.45 or np.hypot(a-x,b-y)<gap*.72) for g,a,b in heads+diamonds): continue
+            best=max(best,(float(w[D].mean()-w[C].mean())-abs(x-u)/gap*.01,x,y))
+        if len(best)>1: yield q,*best[1:]
+if PAGE.get('by_hand') and 'diamond' in looks_of and PAGE['vectorize'].get('unstick'):
+    for q,x,y in lost_diamonds():
+        o=looks_of['diamond']; r=np.zeros_like(rest); h,w=o[0].shape; r[int(y-h/2):int(y-h/2)+h,int(x-w/2):int(x-w/2)+w]=o[0]; rest&=1-cv2.dilate(r,np.ones((15,15),np.uint8)); sym.append(place(o,x,y)); count+=1; diamonds.append((q,x,y)); print(f'  one more diamond, system {q+1}: {x:.0f},{y:.0f}')
+    heads+=[(q,x,sysm[q]['lines'][4]-round((sysm[q]['lines'][4]-y)/(g:=(sysm[q]['lines'][4]-sysm[q]['lines'][0])/8))*g+hoff) for q,x,y in diamonds if not any(d==q and abs(x-a)<9 and abs(y-b)<18 for d,a,b in heads)]      # they need ledger lines and stems like any other
 # ledger lines: straight, as many as each head needs, usual width of this page
 old=[]; want=[]
 for q,s in enumerate(sysm):
@@ -194,8 +287,11 @@ for q,s in enumerate(sysm):
         if sq!=q: continue
         p=round((L[4]-y+hoff)/(gap/2)); ks=[k for k in range(1,6) if p<=-2*k]+[-4-k for k in range(1,6) if p>=8+2*k]
         want+=[(x,L[4]+k*gap) for k in ks]
-        if ks: a,b=int(x-gap*1.3),int(x+gap*1.3); r=slice(0,int(L[2])) if ks[0]<0 else slice(int(L[2]),None); rest[r,a:b]&=1-led[r,a:b]      # its own side of the staff only: a harmonic above keeps its lines
+        if ks: a,b=int(x-gap*1.3),int(x+gap*1.3); end=int(L[4]+ks[-1]*gap); r=slice(max(0,end-int(gap*.3)),int(L[2])) if ks[0]<0 else slice(int(L[2]),end+int(gap*.3)); rest[r,a:b]&=1-led[r,a:b]      # from the staff to its last one only: a harmonic above keeps its lines, a tie beyond stays whole
+for q,n,x,y in letters:                                              # crosses drawn by hand below the staff
+    L=sysm[q]['lines']; gap=(L[4]-L[0])/4; want+=[(x,L[4]+k*gap) for k in range(1,6) if n in('x','X') and y>L[4]+k*gap-gap*.3]
 half=float(np.median(old))/2; got=[]
+if half>gap*1.1: half=float(np.median([w for w in old if w<gap*2.2] or old))/2      # most of the long ones were something else, such as those of neighbouring heads run together
 for x,Y in want:
     if any(abs(x-u)<gap*.4 and abs(Y-v)<2 for u,v in got): continue     # shared by a chord
     got.append((x,Y)); lines.append(f'M{(x-half)*S:.2f} {(Y-2)*S:.2f}H{(x+half)*S:.2f}V{(Y+3)*S:.2f}H{(x-half)*S:.2f}Z'); view[int(Y-2):int(Y+3),int(x-half):int(x+half)]=1
@@ -208,6 +304,31 @@ for q,x,y in graces:                                                 # a grace n
     for Y in [L[0]-k*gap for k in range(1,6) if y<L[0]-k*gap+gap*.3]+[L[4]+k*gap for k in range(1,6) if y>L[4]+k*gap-gap*.3]:
         if any(u-half<x<u+half and abs(Y-v)<3 for u,v in got) or ink[int(Y-5):int(Y+6),a:b].any(0).mean()<.8: continue
         rest[int(Y-4):int(Y+5),a-6:int(x)]=0; lines.append(f'M{a*S:.2f} {(Y-2)*S:.2f}H{b*S:.2f}V{(Y+3)*S:.2f}H{a*S:.2f}Z'); view[int(Y-2):int(Y+3),a:b]=1; print(f'  ledger line of a grace note {x:.0f},{Y:.0f}')
+# a stem runs on through its chord as far as the last head: straight, where the page is black all the way
+def to_last_head():
+    before=np.load(work('before.npy'))>0; n=0
+    for q,s in enumerate(sysm):
+        gap=(s['lines'][4]-s['lines'][0])/4
+        for v in s['stems']:
+            x=v['x']; on=[(X,Y) for g,X,Y in heads if g==q and .3*gap<abs(X-x)<.95*gap]; own=[X<x for X,Y in on if v['t']-gap*.5<Y<v['u']+gap*.5]
+            if not own: continue
+            up=np.mean(own)>.5; end=v['u'] if up else v['t']      # stem up: heads on its left, the last one below
+            for X,Y in sorted(on,key=lambda h:h[1] if up else -h[1]):
+                a,b=(end,Y-6) if up else (Y+6,end)
+                if gap*.25<b-a<gap*4 and before[int(a):int(b),int(x-5):int(x+6)].any(1).mean()>.93: end=Y-6 if up else Y+6
+            old=v['u'] if up else v['t']
+            if end==old: continue
+            a,b=(old-4,end) if up else (end,old+4); v['u' if up else 't']=float(end); n+=1; w=rest[int(a):int(b)+1,int(x-22):int(x+23)]
+            for r in w:                                          # its crumbs; what crosses it stays
+                e=np.flatnonzero(np.diff(np.r_[0,r,0])); [r.__setitem__(slice(i,j),0) for i,j in zip(e[::2],e[1::2]) if i>8 and j<len(r)-8]
+            lines.append(f'M{(x-3.5)*S:.2f} {a*S:.2f}H{(x+3.5)*S:.2f}V{b*S:.2f}H{(x-3.5)*S:.2f}Z'); view[int(a):int(b),int(x-3):int(x+4)]=1
+    if n: print(' ',n,'stems drawn on to the last head of their chord')
+if PAGE['vectorize'].get('unstick'): to_last_head()
+for x0,y0,x1,y1 in PAGE['vectorize'].get('wipe',[]): rest[y0:y1,x0:x1]=0      # traced scraps where the paper bends: heads, lines and stems there are drawn anyway
+for x,y0,y1,*t in PAGE['vectorize'].get('stems',[]):             # too pale to be found; a fourth number: thicker, such as the last bar line
+    t=(t or [7])[0]/2; rest[y0:y1,int(x-t-5):int(x+t+7)]=0; lines.append(f'M{(x-t)*S:.2f} {y0*S:.2f}H{(x+t)*S:.2f}V{y1*S:.2f}H{(x-t)*S:.2f}Z'); view[y0:y1,int(x-t+.5):int(x+t+.5)]=1
+for x0,y0,x1,y1,t in PAGE['vectorize'].get('beams',[]):          # broken in the photo: upper edge from end to end, thickness. A slide too
+    m=np.zeros_like(rest); cv2.fillPoly(m,[np.int32([[x0,y0],[x1,y1],[x1,y1+t],[x0,y0+t]])],1); rest&=1-cv2.dilate(m,np.ones((15,9),np.uint8)); view|=m; lines.append(f'M{x0*S:.2f} {y0*S:.2f}L{x1*S:.2f} {y1*S:.2f}V{(y1+t)*S:.2f}L{x0*S:.2f} {(y0+t)*S:.2f}Z')
 # slurs and ties: smooth arcs
 def dots_on(v,x,y,m):
     """dots that touch the slur v: round lumps beside the arc. A staff line leaves lumps too, but a dot stands between two lines and the photo is black all over it"""
@@ -229,7 +350,7 @@ def stuck_on(v,x,y,m):
     return m&cv2.dilate(keep,np.ones((2*r+1,)*2,np.uint8))
 dots=[i for ps in P['staff'] for i in ps if i['name']=='dot']
 photo=cv2.imread(work('gray.png'),0); paper=np.percentile(photo,80)
-arcs=slurs.fit(rest,ink,geo,heads,graces,[(x-half,x+half,Y) for x,Y in got],[(i['sys'],i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name'] in('S','H','P')]+[(q,x,y) for q,n,x,y in letters if n!='L'])
+arcs=slurs.fit(rest,ink,geo,heads,graces,[(x-half,x+half,Y) for x,Y in got],[(i['sys'],i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name'] in('S','H','P')]+[(q,x,y) for q,n,x,y in letters if n in('S','H','P')])
 for v,x,y,m,thin in arcs:
     u,b=slurs.control(v); f=lambda p:f'{p[0]*S:.2f} {p[1]*S:.2f}'
     arc.append(f'M{f(u[0])}C{f(u[1])} {f(u[2])} {f(u[3])}L{f(b[3])}C{f(b[2])} {f(b[1])} {f(b[0])}Z')

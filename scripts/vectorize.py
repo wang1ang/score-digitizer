@@ -3,7 +3,7 @@ import cv2,numpy as np,json,time
 from multiprocessing import get_context
 from dirt import dirt
 from page import PAGE,work
-from scipy.ndimage import gaussian_filter1d
+from scipy.ndimage import gaussian_filter1d,median_filter,binary_dilation
 S=.2
 def trace(a):
     y0,c=a
@@ -70,6 +70,10 @@ if __name__=='__main__':
     A=np.array(A);B=np.array(B); idx=np.clip(np.searchsorted(A,Y)-1,0,len(A)-2); w=np.clip((Y-A[idx])/(A[idx+1]-A[idx]),0,1)[:,None]
     sh=B[idx]*(1-w)+B[idx+1]*w
     f=cv2.remap(f,np.tile(np.arange(Wf,dtype=np.float32),(H,1)),(Y[:,None]+sh).astype(np.float32),cv2.INTER_CUBIC)
+    def together(v):
+        """the middle line of the staff at each place, over the places where any was found"""
+        n=(~np.isnan(v)).sum(0); m=np.nanmedian(np.where(n>0,v,0),0); m[n<3]=np.nan; i=np.arange(len(m)); g=~np.isnan(m)
+        return median_filter(np.interp(i,i[g],m[g]),7,mode='nearest') if g.any() else np.zeros(len(m))
     def runs(ink,y,x,rad,mt=10):
         """thin run (a line, not a symbol) nearest y in column x"""
         c=ink[y-rad-12:y+rad+13,x]; e=np.flatnonzero(np.diff(np.concatenate([[0],c,[0]]).astype(np.int8)))
@@ -86,15 +90,25 @@ if __name__=='__main__':
         if ramp.max()>165: PALE=int(np.argmax(ramp[0]>160))
     EDGE=xR-170 if not BENT and 'bend' in PAGE['dewarp'] else 10**9      # beyond PALE and EDGE only lines are left; stretched next to the spine, they are thicker
     LY=[[int(round(yy(v))) for v in V[q*11:q*11+11]] for q in range(NS)]
+    if FAT:                                              # out of focus even the staff lines are pale there, and the stems are gone: as much paler as the lines are, row by row and place by place
+        b=cv2.GaussianBlur(f,(0,0),2.2); at=np.arange(xL+20,xR-300,150); dim=np.array([np.interp(cols,at+150,gaussian_filter1d([np.median([np.median(b[y-16:y+17,x:x+300].min(0)) for y in L]) for x in at],1)) for L in LY])
+        more=np.clip((dim-125)*1.2,0,35)
+        if more.max()>3:
+            print('  pale rows:',*(f'{q+1}: +{m.max():.0f}' for q,m in enumerate(more) if m.max()>3)); Y_=np.arange(H); mid=[(L[0]+L[10])/2 for L in LY]
+            i=np.clip(np.searchsorted(mid,Y_)-1,0,NS-2); w=np.clip((Y_-np.take(mid,i))/(np.take(mid,i+1)-np.take(mid,i)),0,1)[:,None].astype(np.float32); more=more.astype(np.float32)
+            ramp=np.maximum(ramp,150+more[i]*(1-w)+more[i+1]*w)
     thr=lambda f:(cv2.GaussianBlur(f,(0,0),2.2)<ramp).astype(np.uint8)
     Wf=f.shape[1]
     for it in range(4 if FAT else 2):
         i0=thr(f); ay=[];ad=[]; worst=0
         for q in range(NS):
             cs=np.arange(xL+10,E(1010,q),6)
-            for y in LY[q]:
-                m=[(x,b_[0]) for x in cs for b_ in [runs(i0,y,x,16,17 if x>EDGE else 14 if x>PALE else 10+FAT)] if b_]
-                mx=np.array([a for a,_ in m]); md=np.array([b_ for _,b_ in m],np.float32)
+            found=np.array([[b_[0] if b_ else np.nan for x in cs for b_ in [runs(i0,y,x,16,17 if x>EDGE else 14 if x>PALE else 10+FAT)]] for y in LY[q]])
+            for lo,hi in ((0,5),(5,11)) if FAT else ():  # the lines of a staff bend together: where one leaves the others for a short way it is the arm of an x or a slur that was followed (small print: a thick line and a thin arm look alike)
+                all_=together(found[lo:hi]); own=found[lo:hi]-all_; usual=np.array([median_filter(np.interp(cs,cs[~np.isnan(o)],o[~np.isnan(o)]) if (~np.isnan(o)).any() else o,151,mode='nearest') for o in own])
+                found[lo:hi][binary_dilation(np.abs(own-usual)>(3 if it==0 else 2),np.ones((1,13)))]=np.nan      # with what leads up to it
+            for y,z in zip(LY[q],found):
+                on=~np.isnan(z); mx=cs[on]; md=z[on].astype(np.float32)
                 z=cv2.medianBlur(np.interp(cs,mx,md).astype(np.float32).reshape(1,-1),5).ravel(); cut=[0]+[int(np.searchsorted(cs,v*k)) for v in PV.get('gaps',{}).get(str(q+1),[])]+[len(cs)]
                 for a_,b_ in zip(cut,cut[1:]): z[a_:b_]=gaussian_filter1d(z[a_:b_],5 if it<2 else 2)      # what stands after a gap bends on its own
                 worst=max(worst,np.abs(z).max()); ay.append(y); ad.append(np.interp(np.arange(Wf),cs,z))
@@ -161,7 +175,7 @@ if __name__=='__main__':
                     break
                 c=(t_+u_)/2; P.append((X_,c-45,u_-t_+1))
             if len(P)<8: return None
-            P=np.array(P,float); P=P[2:]; f_=np.polyfit(P[:,0],P[:,1],1); return np.polyval(f_,x),f_[0],min(12,np.median(P[:,2])/np.hypot(1,f_[0]))
+            P=np.array(P,float); P=P[2:]; f_=np.polyfit(P[:,0],P[:,1],1); return np.polyval(f_,x),f_[0],min(12,np.median(P[:,2])/np.hypot(1,f_[0])),len(P)
         near=ink[y-13:y+14].any(0); z=np.flatnonzero(near[a:e])+a
         for l_,r_ in zip(z[:-1],z[1:]):
             if not 4<r_-l_<230: continue
@@ -171,6 +185,8 @@ if __name__=='__main__':
             if not lo-.07<c<hi+.07 or max(abs(A[1]),abs(B[1]))>1.3 or max(abs(A[0]),abs(B[0]))>16: continue
             u=np.linspace(0,1,w+1); h=(2*u**3-3*u**2+1)*A[0]+(u**3-2*u**2+u)*w*A[1]+(3*u**2-2*u**3)*B[0]+(u**3-u**2)*w*B[1]
             if np.abs(h).max()>20: continue
+            off=np.abs(h)>8                                  # beside the line the photo must show it: two crosses next to each other have arms that point at one another (short ones: a circle or a slur goes on)
+            if off.sum()>5 and min(A[3],B[3])<20 and pre[np.round(y+h[off]).astype(int),np.arange(l_,r_+1)[off]].mean()<.6: continue
             for X_,c_,t_ in zip(range(l_,r_+1),h,A[2]+(B[2]-A[2])*u): ink[int(round(y+c_-t_/2)):int(round(y+c_+t_/2)),X_]=1
     BARS=[]; pre=ink.copy(); THIN=10
     for q in range(NS):
@@ -205,7 +221,7 @@ if __name__=='__main__':
                 mend(ink,y,int(92*k),xb-14)
             gap=[int(v*k) for v in PV.get('gaps',{}).get(str(q+1),[])]      # nothing is printed here, the row goes on after it (the coda)
             for a_,b_ in zip([xL-2]+gap[1::2],gap[::2]+[xb]): BARS.append(((a_,b_),(y-2,y+3)))
-        joined=(f[ends[4]+20:ends[5]-20,xb-14:xb+9].min(1)<ramp.flat[min(xb,np.size(ramp))-1] if np.ndim(ramp) else f[ends[4]+20:ends[5]-20,xb-14:xb+9].min(1)<ramp).mean()>.8      # bar lines run through from the staff to the TAB
+        joined=(f[ends[4]+20:ends[5]-20,xb-14:xb+9].min(1)<np.broadcast_to(ramp,f.shape)[ends[4]+20,min(xb,Wf)-1]).mean()>.8      # bar lines run through from the staff to the TAB
         for t0_,t1_ in ((ends[0],ends[10]),) if joined else ((ends[0],ends[4]),(ends[5],ends[10])): BARS.append(((xb-6,xb),(t0_-2,t1_+3)))
         lo=int(yy(V[q*11+10]+18)); hi=int(yy(V[(q+1)*11]-75)) if q<NS-1 else H
         if BENT: ink[lo:hi,int(1005*k):]=0
@@ -231,7 +247,7 @@ if __name__=='__main__':
     for i in range(1,n_):
         x,y,w,h,_a=s_[i]; yc=int(y+h/2)
         if max(tall(x-3,yc),tall(x+w+2,yc))<=18: ink[l_==i]=1 
-    before=ink.copy(); POLY=[]; HW=2.5
+    before=ink.copy(); POLY=[]; BEAMS=[]; HW=2.5
     rect=lambda a,t_,e,u_:POLY.append([(a,t_),(e,t_),(e,u_),(a,u_)])
     def hrun(row,x,tol):
         z=np.flatnonzero(row[x-tol:x+tol+1])
@@ -257,9 +273,9 @@ if __name__=='__main__':
             x,y,w,h,_a=s_[i]
             if x<int(80*k) or w>60: continue
             bj=bars_y(y+r0,y+h+r0)
-            if FAT and not bj and h>L[5]-L[0]: bj=(0,10); y,h=L[0]-r0,L[10]-L[0]      # its upper end is broken
+            if FAT and not bj and (h>L[5]-L[0] or x+w>xR-40 and h>L[4]-L[0]): bj=(0,10); y,h=L[0]-r0,L[10]-L[0]      # an end is broken; at the right edge only a piece of it may be left
             if not bj: continue
-            Z[max(0,y-6):y+h+6,x-3:x+w+3]=0; base[y:y+h,x-3:x+w+3]=0
+            e=14 if FAT and x+w>xR-40 else 3; Z[max(0,y-6):y+h+6,x-e:x+w+3]=0; base[y:y+h,x-e:x+w+3]=0      # at the edge of the page it leans
             rect(x,L[bj[0]]-2,x+w,L[bj[1]]+3); nbar+=1
         # beams and the bracket line of the 1st ending
         bm=[]
@@ -283,6 +299,7 @@ if __name__=='__main__':
             f1=np.polyfit(P[:,0],P[:,1],1); res=P[:,1]-np.polyval(f1,P[:,0]); f1=np.polyfit(P[np.abs(res)<5,0],P[np.abs(res)<5,1],1)
             if T_<10: 
                 if y+r0>L[0]-60 or FAT and w<300: continue      # short: the frame round a letter
+                if abs(np.polyfit(P[:,0]-x-w/2,P[:,1],2)[0])*w*w/4>6: continue      # bows in the middle: a flat tie
                 f1=np.array([0,np.polyval(f1,x+w/2)]); T_=5
             bm.append(dict(a=x,e=x+w,f=f1,t=T_,h=T_>=10))
         bm=[b_ for b_ in bm if b_['h'] or not any(o is not b_ and not o['h'] and abs(o['a']-b_['a'])<20 and abs(o['e']-b_['e'])<20 for o in bm)]      # top and bottom of the frame round a letter
@@ -488,7 +505,7 @@ if __name__=='__main__':
             for X_ in range(int(b_['a'])-10,int(b_['e'])+11):
                 yc=int(round(np.polyval(b_['f'],X_))); a_=int(b_['t']/2)+7; Z[max(0,yc-a_):yc+a_+1,X_]=0
             h_=b_['t']/2; p=lambda X_,o:(X_,np.polyval(b_['f'],X_)+o+r0)
-            POLY.append([p(b_['a2'],-h_),p(b_['e2'],-h_),p(b_['e2'],h_),p(b_['a2'],h_)]); nbm+=1
+            POLY.append([p(b_['a2'],-h_),p(b_['e2'],-h_),p(b_['e2'],h_),p(b_['a2'],h_)]); nbm+=1; BEAMS.append(POLY[-1])
         for v_ in st:
             if v_['b']: i,j=v_['b']; rect(v_['xx']-HW,L[i]-2,v_['xx']+HW,L[j]+3); nbar+=1
             else: rect(v_['x']-HW,v_['t']+r0,v_['x']+HW,v_['u']+r0); nst+=1
@@ -505,6 +522,64 @@ if __name__=='__main__':
                 if u and u[1]-u[0]<=16+FAT: ink[y_,u[0]:u[1]]=0
         rect(xL-HW,L[0]-2,xL+HW,L[10]+3); nbar+=1
     print('straight: stems',nst,'beams',nbm,'bar lines',nbar)
+    # beams that are left: those under the TAB, and those whose stems were not found. Long, thick and even all along, so a line whatever it hangs on
+    n_,l_,s_,_=cv2.connectedComponentsWithStats(cv2.morphologyEx(ink,cv2.MORPH_OPEN,np.ones((9,60),np.uint8))); late=0
+    for i in range(1,n_):
+        x,y,w,h,_a=s_[i]
+        if w<140 or h>60+w*.3: continue
+        m=l_[y:y+h,x:x+w]==i; xs=np.flatnonzero(m.any(0)); mid=(m*np.arange(h)[:,None]).sum(0)[xs]/m.sum(0)[xs]; P=[]
+        for X_,yc in zip(xs+x,mid):
+            a_=e_=int(round(yc))+y
+            if not ink[a_,X_]: continue
+            while ink[a_-1,X_]: a_-=1
+            while ink[e_+1,X_]: e_+=1
+            P.append((X_,(a_+e_)/2,e_-a_+1,a_,e_))
+        P=np.array(P,float); T_=np.median(P[:,2]) if len(P) else 0; on=abs(P[:,2]-T_)<6 if len(P) else []
+        if not 20<=T_<=42 or np.sum(on)<w*.6: continue
+        if min(np.median(P[6:30,2]),np.median(P[-30:-6,2]))<T_-6: continue      # it runs out thin: a slur
+        if max(abs(np.polyfit((P[on,0]-P[on,0].mean())/(w/2),P[on,c],2)[0]) for c in (3,4))>5.5: continue      # an edge is bowed: a slur or a stroke of a big letter (beams stay under 4.5)
+        g_=np.polyfit(P[on,0],P[on,1],1); off=abs(P[on,1]-np.polyval(g_,P[on,0]))
+        if np.percentile(off,90)>6: continue
+        if (off<4).sum()>30: g_=np.polyfit(P[on,0][off<4],P[on,1][off<4],1)
+        T_=np.median(P[on,2])
+        for X_,_c,t_,a_,e_ in P:
+            c_=np.polyval(g_,X_)
+            if t_<T_+10: ink[int(a_):int(e_)+1,int(X_)]=0
+            else: ink[int(c_-T_/2+2):int(c_+T_/2-1),int(X_)]=0      # a stem goes on from here: it stays joined
+        q_=lambda X_,o:(X_,np.polyval(g_,X_)+o)
+        POLY.append([q_(x,-T_/2),q_(x+w,-T_/2),q_(x+w,T_/2),q_(x,T_/2)]); late+=1; BEAMS.append(POLY[-1])
+    print('straight: beams without stems',late)
+    # a lump left between two beams that lie close together
+    B_=np.zeros_like(ink); [cv2.fillPoly(B_,[np.round(np.array(P)).astype(np.int32)],1) for P in BEAMS]; B_=cv2.morphologyEx(B_,cv2.MORPH_CLOSE,np.ones((41,1),np.uint8))
+    n_,l_,s_,_=cv2.connectedComponentsWithStats(ink,connectivity=8)
+    for i in range(1,n_):
+        x,y,w,h,_a=s_[i]
+        if 14<w<70 and h<40 and B_[y:y+h,x:x+w][m:=l_[y:y+h,x:x+w]==i].all(): ink[y:y+h,x:x+w][m]=0
+    # stems too pale to become ink where they leave the beam: in the photo a thin even line still goes on from it. Drawn until it is ink again
+    G_=cv2.GaussianBlur(f,(3,9),0).astype(np.float32); side=np.minimum(np.roll(G_,16,1),np.roll(G_,-16,1)); near_=np.minimum(np.roll(G_,9,1),np.roll(G_,-9,1)); dark=(side-G_>45)&(near_-G_>25)      # darker than what is on both sides of it
+    old_=ink.copy(); [cv2.fillPoly(old_,[np.round(np.array(P)).astype(np.int32)],1) for P in POLY]; nps=0
+    for P in BEAMS:
+        a_,e_=P[0][0],P[1][0]
+        for up in (1,0):
+            edge=lambda X_:np.interp(X_,[a_,e_],[P[0][1],P[1][1]] if up else [P[3][1],P[2][1]]); s_=-1 if up else 1
+            xs=np.arange(int(a_)-2,int(e_)+3); ys=np.array([np.round(edge(xs)+s_*(8+j)).astype(int) for j in range(40)])
+            if ys.min()<0 or ys.max()>=H: continue
+            on=dark[ys,xs[None]].mean(0); hit=on>.85; n_=0
+            for r_ in np.split(np.flatnonzero(hit),np.flatnonzero(np.diff(np.flatnonzero(hit))>3)+1):
+                if not len(r_): continue
+                x_=xs[r_].mean(); y=int(round(edge(x_)))+s_*4; end_=y; miss=0; pale=0
+                while 0<y<H-1 and miss<8:
+                    i_=int(round(x_)); d_=dark[y,i_-3:i_+4]
+                    if old_[y,i_-3:i_+4].any() and abs(y-edge(x_))>8:
+                        if pale: break
+                    elif not d_.any(): miss+=1
+                    else: miss=0; pale+=1; x_+=.06*(np.flatnonzero(d_).mean()-3+i_-x_)
+                    if miss==0: end_=y
+                    y+=s_
+                if pale<12: continue
+                y0_=(P[0][1]+P[3][1])/2+(edge(x_)-edge(a_)); X_=xs[r_].mean()
+                Y_=sorted((y0_,end_+s_*4)); rect(X_-HW,Y_[0],X_+HW,Y_[1]); nps+=1; print('  pale stem',round(X_-x0),round(Y_[0]-y0),round(Y_[1]-y0))
+    print('straight: pale stems',nps)
     # crumbs left where lines were lifted out
     n,l,s,_=cv2.connectedComponentsWithStats(ink,connectivity=8); lut=np.ones(n,np.uint8); lut[0]=0
     for i in range(1,n):

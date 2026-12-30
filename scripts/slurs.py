@@ -1,6 +1,6 @@
 """Slurs and ties as two smooth arcs that share their end points: pointed ends, thickest in the middle."""
 import cv2,numpy as np
-from scipy.optimize import least_squares
+from scipy.optimize import least_squares,linear_sum_assignment
 from page import PAGE,work
 import symbols
 U=np.linspace(0,1,121); B=np.stack([(1-U)**3,3*U*(1-U)**2,3*U*U*(1-U),U**3])
@@ -104,6 +104,8 @@ def first_fit(rest,ink,geo,before,ledgers,given):
         r=min(tries,key=lambda t:t.cost); v=r.x
         c=cover(v,X,Y)>.5; o=own>0; miss=((c!=o)&see).sum()/max(1,(o&see).sum())
         print(f"  slur system {q+1} x {v[0]:.0f}-{v[2]:.0f} thick {v[7]*1.5:.0f} px, visible {(o&see).sum()/o.sum():.0%}, differs {miss:.0%}, bow {(v[5]+v[6])*.375/(v[2]-v[0]):.2f}")
+        if abs(v[5]+v[6])*.375>v[2]-v[0]: print('    bent back on itself: left as traced'); continue
+        if PAGE['vectorize'].get('ties') and (o&see).sum()<.4*o.sum() and abs(v[5]+v[6])*.375<.05*(v[2]-v[0]): print('    flat and mostly hidden, not a slur: left as traced'); continue
         res.append([v,x,y,m,thin,q,miss])
     return res
 
@@ -176,14 +178,73 @@ def at_letters(marks,arcs,T,gray,geo,block,before,heads):
         else: print(f'  no slur found at the letter {mx:.0f},{my:.0f} system {q+1}'+(f', best {best[0]:.2f}' if best else ''))
     return found
 
+def between_equals(gray,geo,block,heads):
+    """a tie joins two notes of one height: between neighbours that are alike, the arcs that are dark all along and light on both sides, or make a staff line thicker. Returns [score, arc, system]"""
+    paper=float(np.percentile(gray,80)); g=cv2.GaussianBlur(gray,(3,3),0).astype(np.float32); H,W=gray.shape; found=[]; U_=np.linspace(0,1,41); w3=3*U_*(1-U_)
+    for q,s in enumerate(geo['systems']):
+        L=s['lines'][:5]; gap=size(geo,q); d=gap*.24; bar=np.zeros(W,bool); line=np.full(H,-1); fat=[]
+        for b in s['bars']: bar[max(0,int(b)-9):int(b)+10]=1
+        for k,l in enumerate(L):
+            l=int(l); line[l-5:l+7]=k; z=cv2.blur((paper-g[l-8:l+10]).clip(0).sum(0)[None],(9,1))[0]; fat.append(z/max(np.median(z),1))
+        fat=np.array(fat); hs=sorted({(X,round((L[4]-Y)/gap*2)):(X,Y) for k,X,Y in heads if k==q}.items())
+        def score(p):
+            x0,x1,y0,y1,rise,a=(v[:,None] for v in p); bx=w3*(1-U_)*a+w3*U_*(1-a)+U_**3; X=x0+(x1-x0)*bx; Y=y0+(y1-y0)*bx-rise*w3*4/3
+            xi=np.clip(X.round().astype(int),0,W-1); y=lambda o:np.clip((Y+o).round().astype(int),0,H-1); m,up,dn=y(0),y(-d),y(d); c=np.minimum(np.minimum(g[y(-2),xi],g[y(2),xi]),g[m,xi])
+            side=np.minimum(np.where((block[up,xi]>0)|(line[up]>=0),999,g[up,xi]),np.where((block[dn,xi]>0)|(line[dn]>=0),999,g[dn,xi])); on=line[m]>=0; hid=(block[m,xi]>0)|bar[xi]; see=~hid&~on&(side<900); on&=~hid
+            k=np.clip((side-c)/paper,-.3,.5)-.17; f=np.clip((fat[line[m],xi]-1.3)*.5,-.12,.12); n=see.sum(1); good=(see&(k>-.05)).sum(1)/np.maximum(n,1)
+            v=np.where(see,k,np.where(on,f,-.03)).sum(1)*(x1-x0)[:,0]/len(U_)/gap; return np.where((good>.8)&(n>len(U_)*.2),v,-9)
+        grid=np.array(np.meshgrid(np.arange(.25,1.7,.3),np.arange(.25,1.5,.3),np.arange(.25,1.05,.2),(-.2,0,.2),np.arange(.2,1.2,.18),(.17,.28),indexing='ij')).reshape(6,-1); near=np.random.default_rng(1)
+        for (xa,sa),(_,ya) in hs:
+            for nxt in [h[1] for h in hs if h[0][1]==sa and gap*2.2<h[0][0]-xa<gap*16][:2]:
+                for sg in(1,-1):                                     # above, below
+                    place=lambda G:[xa+G[0]*gap,nxt[0]-G[1]*gap,ya-sg*G[2]*gap,nxt[1]-sg*(G[2]+G[3])*gap,sg*G[4]*gap,G[5]]
+                    G=grid[:,nxt[0]-xa-(grid[0]+grid[1])*gap>gap*.9]; v=score(place(G)); mine=[]
+                    for j in np.argsort(-v)[:400]:
+                        if v[j]<0 or len(mine)>3: break
+                        if all(abs(G[2,j]+G[4,j]-b[2]-b[4])>.28 for b in mine): mine.append(G[:,j])
+                    for b in mine:
+                        best=(-9,b)
+                        for r in(.15,.08,.04):
+                            t=best[1][:,None]+near.normal(size=(6,250))*np.array([r,r,r,r,r,.03])[:,None]; t[:,0]=best[1]; t[5]=t[5].clip(.12,.36); t[:2]=t[:2].clip(.15,1.8); t[4]=t[4].clip(.15,1.3); u=score(place(t)); j=int(u.argmax()); best=(float(u[j]),t[:,j])
+                        if best[0]>.8 and best[1][4]*gap*18>nxt[0]-xa: x0,x1,y0,y1,rise,a=(float(k) for k in place(best[1])); found.append([best[0],np.array([x0,y0,x1,y1,a,-rise*4/3,-rise*4/3,0]),q,(xa,sa)])
+    arcs=[]; pairs=sorted({(f[2],)+f[3] for f in found})           # every note one arc, every arc one pair: the best choice all together
+    for f in sorted(found,key=lambda f:-f[0]):
+        k=next((i for i,a in enumerate(arcs) if apart(a,f[1])<size(geo,f[2])*.28),len(arcs)); arcs[k:]=arcs[k:] or [f[1]]; f.append(k)
+    best={}
+    for f in found:
+        k=pairs.index((f[2],)+f[3]),f[4]
+        if k not in best or best[k][0]<f[0]: best[k]=f
+    M=np.zeros((len(pairs),len(arcs)))
+    for k,f in best.items(): M[k]=min(f[0],2)
+    return [best[k] for k in zip(*linear_sum_assignment(-M)) if k in best]
+def apart(v,w):
+    """how far two arcs are from each other on the stretch they share"""
+    a,b=max(v[0],w[0]),min(v[2],w[2])
+    if b-a<.5*min(v[2]-v[0],w[2]-w[0]): return 1e9
+    X=np.linspace(a+2,b-2,15); m=lambda v:np.mean(edges(v,X),0); return float(np.nanmean(abs(m(v)-m(w))))
+
+def tied(res,ties,geo,rest,given):
+    """the ties found between equal notes take the place of what was traced there: lines run through them, two of them melt into one"""
+    new=[]; drop=set()
+    for _,v,q,*_ in ties:
+        gap=size(geo,q); near=[i for i,r in enumerate(res) if apart(r[0],v)<gap*.45]
+        top=(v[0]+v[2])/2,(v[1]+v[3])/2+.375*(v[5]+v[6])
+        if any(np.hypot((x0+x1)/2-top[0],(y0+y1)/2-rise-top[1])<gap*.35 or apart(np.array([x0,y0,x1,y1,.28,-rise*4/3,-rise*4/3,0]),v)<gap*.45 for x0,y0,x1,y1,rise in given): continue      # drawn by hand
+        if any(apart(res[i][0],v)<gap*.15 and max(abs(res[i][0][[0,2]]-v[[0,2]]))<gap*.5 for i in near): continue      # traced well
+        drop|={*near}; v[7]=gap*.13; x,X=int(v[0]-gap*.3),int(v[2]+gap*.3); C=np.arange(x,X,dtype=float); a,b=edges(v,np.clip(C,v[0]+2,v[2]-2)); r=gap*.16; y=int(min(a)-r); Y=np.arange(y,int(max(b)+r)+2)[:,None]; m=((Y>a-r)&(Y<b+r)).astype(np.uint8)
+        p=int(gap*.8); stem=cv2.morphologyEx(rest[y-p:y+len(Y)+p,x:X],cv2.MORPH_OPEN,np.ones((int(gap*.75),1),np.uint8)); m&=1-cv2.dilate(stem,np.ones((1,5),np.uint8))[p:-p]; new.append([v,x,y,m,m])
+    print(f'  {len(ties)} ties between equal notes: {len(new)} drawn from the photo, {len(drop)} traced ones replaced'); return [r for i,r in enumerate(res) if i not in drop]+new
+
 def fit(rest,ink,geo,heads,graces,ledgers,marks):
     """all slurs of the page. heads, graces, marks (letters): (system, x, y); ledgers: (left, right, y)"""
     before=(np.load(work('before.npy'))>0).astype(np.uint8); gray=cv2.imread(work('gray.png'),0); given=PAGE['vectorize'].get('slurs',[])
     res=first_fit(rest,ink,geo,before,ledgers,given); T=np.median([r[0][7] for r in res]) if res else 0      # one thickness for the page
     block=covered(ink,geo,heads,graces,ledgers); res,wipe=check(res,T,gray,geo,block,before,heads,graces)
     res+=at_letters(marks,[v for v,*_ in res]+[g[:4] for g in given],T,gray,geo,block,before,heads)
+    if PAGE['vectorize'].get('ties'): res=tied(res,between_equals(gray,geo,block,heads),geo,rest,given)
     for _,x,y,m,_ in wipe: rest[y:y+m.shape[0],x:x+m.shape[1]]&=1-m
     for x0,y0,x1,y1,rise in given:  # melted into a staff line: drawn as given (rise: middle above the ends), what was there is wiped
-        gap=min((abs(s['lines'][2]-y0),(s['lines'][4]-s['lines'][0])/4) for s in geo['systems'])[1]; h=-rise*4/3; a,b=int(min(y0,y1)-max(rise,0)-10),int(max(y0,y1)+max(-rise,0)+16); m=np.ones((b-a,x1-x0+8),np.uint8)
-        res.append((np.array([x0,y0,x1,y1,.28,h,h,gap*.13]),x0-4,a,m,m))
+        gap=min((abs(s['lines'][2]-y0),(s['lines'][4]-s['lines'][0])/4) for s in geo['systems'])[1]; h=-rise*4/3; a,b=int(min(y0,y1)-max(rise,0)-10),int(max(y0,y1)+max(-rise,0)+16); m=np.ones((b-a,x1-x0+8),np.uint8); v=np.array([x0,y0,x1,y1,.1 if x1-x0>gap*20 else .28,h,h,gap*.13])      # a tie across a whole bar turns flat soon
+        if x1-x0>gap*20: up,lo=edges(v,np.clip(np.arange(x0-4.,x1+4),x0,x1)); Y=np.arange(a,b)[:,None]; m=((Y>up-gap*.3)&(Y<lo+gap*.3)).astype(np.uint8)      # and much stands under it that stays
+        res.append((v,x0-4,a,m,m))
     return res

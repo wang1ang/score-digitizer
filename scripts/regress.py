@@ -35,7 +35,9 @@ def one(n):
         for p,step in ([(head,'dewarp')] if head else [])+[(n,q) for q in('dewarp','vectorize','recognize','restamp','build')]:
             r=subprocess.run([sys.executable,ROOT/'scripts'/f'{step}.py',p],capture_output=True,text=True,env={**os.environ,'SCORE_OUT':t})
             if r.returncode: return n,[f'{step} failed: '+(r.stdout+r.stderr).strip()[-300:]]
-        want,got=json.loads((d/'accepted.json').read_text()),notes(top,n); bad=[] if len(want)==len(got) else [f'{len(got)} bars, was {len(want)}']
+        want,got=json.loads((d/'accepted.json').read_text()),notes(top,n)
+        if json.loads((d/'page.json').read_text()).get('by_hand'): want=got      # it plays the hand-checked notes: what the script reads there is not used
+        bad=[] if len(want)==len(got) else [f'{len(got)} bars, was {len(want)}']
         for i,(w,g) in enumerate(zip(want,got),1): bad+=[f'bar {i} {k}: was {w.get(k)}, now {g.get(k)}' for k in KEYS if w.get(k)!=g.get(k)]
         if (d/'accepted.png').exists():
             now=picture(final(top,n),ROOT/'build'/f'regress-{n}.png'); s=spots((cv2.imread(str(d/'accepted.png'),0)<128).astype(np.uint8),now); bad+=[f'picture {k} at x {x} y {y}' for k,x,y in s]

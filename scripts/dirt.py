@@ -34,7 +34,9 @@ def dirt(ink,LY,xL,XE,crop):
             new=[j for j in range(1,n) if j not in head and not bad[j] and Y[j]<u and Y2[j]>t and h[j]<gap*3 and X[j]<b+gap*2.5 and X2[j]>a-gap*2.5]
             if not new: break
             head|=set(new); a=min(a,*X[new]); b=max(b,*X2[new])
-        if a<xL+gap*2 or b>xR-gap*2:                     # at the side: a heading; in the middle it would be the lines under a title
+        alike=[j for j in range(1,n) if j not in head and not music[j] and not bad[j] and any(h[i]>gap*1.1 and abs(Y2[i]-Y2[j])<gap*.25 and abs(h[i]-h[j])<gap*.2 for i in head)]
+        if len(alike)>1: pass                            # more letters of the same height further along: a row of chord names
+        elif a<xL+gap*2 or b>xR-gap*2:                   # at the side: a heading; in the middle it would be the lines under a title
             z=(Y<u)&~music; z[list(head)]=False; z[0]=False; bad|=z
     d,lw,sw,_=cv2.connectedComponentsWithStats(cv2.dilate(ink,np.ones((1,2*int(gap*.6)+1),np.uint8)),connectivity=8); own=np.zeros(n,int); q=ink>0; own[l[q]]=lw[q]; p=int(gap*.6)      # letters of one word hold together
     out=(sw[own,0]+p>xR+3)|(sw[own,0]+sw[own,2]-p<xL-gap)|(X>xR-gap*1.2)&(h>gap*1.5)&(h>2*w)&(~row|(X2>xR+gap*.6))      # wholly beside the staves, or an upright stroke at their end

@@ -58,6 +58,10 @@ def follow(D,x0,t0,s0,n,sl0,d):
         else: miss=0; t=.4*tp+.6*c[1]; s=.7*s+.3*c[2]; dark.append(here)
         pts.append((x,t,s))
     return pts[:len(pts)-miss] if miss else pts,float(np.median(dark))
+def shifted(D,pts,n):
+    """the same as settle, all along the row: beams next to where it starts may look like one more line. Only for staves: a TAB is full of digits and has no such beams"""
+    P=np.array(sorted(pts))[::4]; a=np.arange(-3,3.1,1)[:,None]; dark=lambda j:float(np.median(map_coordinates(D,[P[:,1]+j*P[:,2]+a,np.broadcast_to(P[:,0],(7,len(P)))],order=1).max(0)))
+    L=[dark(j) for j in range(-2,n+2)]; v=[min(L[m:m+n]) for m in range(5)]; m=int(np.argmax(v)); return m-2 if v[m]>1.3*v[2] else 0
 def walk(F,pts,n,d):
     """from well inside outwards along n lines, 2 px at a time, straight on where they are gone; how clear the upper and the lower ones are at every step"""
     W=F.shape[1]; P=sorted(pts,key=lambda p:d*p[0]); I=[p for p in P if d*(p[0]-W*(.8 if d>0 else .2))<=0]
@@ -137,9 +141,13 @@ def find(zoom):
     n=max(len(t) for _,t in tries[:3]); x0,S=max((t for t in tries[:3] if len(t[1])==n),key=lambda t:sum(q[-1] for q in t[1])); S=[(x0,*q) for q in S]; seeds=[]; E=[[],[]]; B=[[],[]]
     for x,t in tries:                                             # short rows are not there in the middle of the page
         S+=[(x,*q) for q in t if all(abs(q[0]-o[1])>11*q[1] for o in S) and q[-1]>.5*np.median([o[-1] for o in S])]
+    kept=[]
+    for o in sorted(S,key=lambda q:-q[-1]):                      # a TAB and the staff of the next row are no row: rows do not overlap
+        if all(o[1]>r[1]+r[4]+5*r[3] or r[1]>o[1]+o[4]+5*o[3] for r in kept): kept.append(o)
+    S=kept
     for i,(x,t,s,z,q,sl,_) in enumerate(sorted(S,key=lambda q:q[1])):
         for tt,ss,k in((t,s,5),(t+q,z,6)):
-            tt=settle(D,x,tt,ss,k,sl); seeds.append([x,round(tt),round(ss,1),k])
+            tt=settle(D,x,tt,ss,k,sl); tt+=ss*shifted(D,sum((follow(D,x,tt,ss,k,sl,d)[0] for d in(-4,4)),[]),k) if k==5 else 0; seeds.append([x,round(tt),round(ss,1),k])
             for e,d in enumerate((-4,4)): p,_=follow(D,x,tt,ss,k,sl,d); q_,w=stops(F,G,p,k,d//4,i); E[e]+=q_; B[e]+=[w] if w and len(w[0])>41 else []; [cv2.circle(im,(int(x_),int(y+j*g)),2,(0,0,255),-1) for x_,y,g in p[::3] for j in range(k)]
     out=[]; ends=[None]*(len(seeds)//2); short=set()
     for e,d in zip(E,(-1,1)):
@@ -171,7 +179,7 @@ if __name__=='__main__':
             h=np.array(sorted(P.get(name) or P['spine'],key=lambda q:q[1]),float); r=[] if p is None else [round(float(x-np.interp(y,h[:,1],h[:,0])),1) for x,y in p if h[0,1]-40<y<h[-1,1]+40]
             print(' ',name,'bar lines' if bars else 'fold',f'{share:.0%}','not found' if p is None else f'off by {np.median(np.abs(r)):.1f}, most {max(r,key=abs)}',f'turn {bent:.2f}')
         sys.exit()
-    if 'seeds' not in P and '--fresh' not in sys.argv: PAGE.setdefault('vectorize',{}).setdefault('unstick',True); P['even']=True if zoom==1 else .8      # a new page; finished ones stay as they are
+    if 'seeds' not in P and '--fresh' not in sys.argv: [PAGE.setdefault('vectorize',{}).setdefault(k,True) for k in('unstick','ties','crosses')]; P['even']=True if zoom==1 else .8      # a new page; finished ones stay as they are
     P['seeds']=P.get('seeds') or seeds
     if zoom!=1: P['zoom']=zoom; print('small print: photo enlarged',zoom,'times')
     for name,(p,bars,share,bent) in zip(names,out):

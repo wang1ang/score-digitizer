@@ -32,7 +32,13 @@ def heads_in(i,gap,L):
     return r
 
 METER=PAGE.get('meter',{})                   # bar number on this page -> its length in eighths, where it is not 6; "all" = every other bar
-carry=None; harm={}; tied={}; bars=[]; start=0; sound={}; hidden=[]        # sound: written pitch -> when its note ends, counted from the start of the page
+def word(i):                  # an S that is part of a word (Strings, Dsus4) is no slide: a letter before it, or two after it (SL has one); two of them side by side are gliss., counted once
+    side=lambda i,d:next((j for j in S if j is not i and -gap*.2<(j['x']-i['x']-i['w'] if d>0 else i['x']-j['x']-j['w'])<gap*.45 and abs(j['y']+j['h']-i['y']-i['h'])<gap*.6 and j['h']<gap*3),None)
+    n,m=side(i,1),side(i,-1)
+    if m and m['name']=='S': return True
+    if n and n['name']=='S': return False
+    return bool(m or n and side(n,1))
+carry=None; harm={}; tied={}; bars=[]; start=0; sound={}; hidden=[]; signs=[]        # sound: written pitch -> when its note ends, counted from the start of the page
 for q,s in enumerate(geo['systems']):
     L=s['lines']; gap=(L[4]-L[0])/4; S=[i for i in items['staff'] if i['sys']==q]; T=[i for i in items['tab'] if i['sys']==q]
     by=lambda n:[i for i in S if i['name']==n]
@@ -128,6 +134,7 @@ for q,s in enumerate(geo['systems']):
         # TAB numbers go to the column they stand under
         tb=[i for i in T if a<i['cx']<b and i['name'] and i['name'].isdigit()]
         tb.sort(key=lambda i:i['cx'])
+        if tb and not any(col.values()): warn('bar',n,'numbers but no notes above'); tb=[]
         for i in tb[:]:                    # 1 and 2 close together on one string: fret 12
             j=next((j for j in tb if i['name']=='1' and j['line']==i['line'] and 0<j['cx']-i['cx']<gap*1.3),None)
             if j: tb[next(k for k,o in enumerate(tb) if o is i)]=dict(i,name='1'+j['name'],cx=(i['cx']+j['cx'])/2); tb=[o for o in tb if o is not j]
@@ -213,7 +220,9 @@ for q,s in enumerate(geo['systems']):
         if hold: d['hold']=hold
         g=[e for c in tab for e in c if e[0]=='g']
         if g: d['grace_offset']=round(float(np.mean([min((x for c in tx for x in c if x>e[3]))-e[3] for e in g]))/px)
+        signs+=[[n,k,round(float(i['cx']/px))+12] for k in('S','H','P','up','down','arpeggio') for i in by(k) if a<i['cx']<b and not(k=='S' and word(i))]
         bars.append(d); start+=size
+json.dump(signs,open(work("signs.json"),"w"))      # printed playing signs [bar, name, x], for signs.py
 json.dump(dict(bars=bars,check=note,hidden_heads=hidden),open(work('bars.json'),'w'),ensure_ascii=False,indent=1)
 print(len(bars),'bars,',sum(len(s.split()) for b in bars for s in b['tab']),'notes,',len(note),'things to check')
 ref=BARS
