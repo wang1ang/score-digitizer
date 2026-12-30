@@ -4,7 +4,9 @@ from page import PAGE,BARS,HARM,above,work          # HARM, harmonics: fret -> h
 import symbols
 ink,geo,P=symbols.run(); px=geo['px']
 note=[]                                   # things a person should look at
-def warn(*a): note.append(' '.join(map(str,a))); print('  CHECK',*a)
+def warn(*a):
+    if a[0]=='bar' and str(a[1]) in PAGE.get('read',{}): print('  bar',*a[1:],'(looked at)'); return      # an entry in page.json "read", even an empty one, says that somebody has looked
+    note.append(' '.join(map(str,a))); print('  CHECK',*a)
 items={k:[i for p in ps for i in p] for k,ps in P.items()}
 head=symbols.mean(max((p for p in P['staff'] if p[0]['name']=='head'),key=len))
 STEP='CDEFGAB'; O=PAGE['open_strings']; SEMI=dict(C=0,D=2,E=4,F=5,G=7,A=9,B=11)
@@ -38,9 +40,11 @@ def word(i):                  # an S that is part of a word (Strings, Dsus4) is 
     if m and m['name']=='S': return True
     if n and n['name']=='S': return False
     return bool(m or n and side(n,1))
-carry=None; harm={}; tied={}; bars=[]; start=0; sound={}; hidden=[]; signs=[]        # sound: written pitch -> when its note ends, counted from the start of the page
+carry=None; harm={}; tied={}; bars=[]; start=0; sound={}; hidden=[]; signs=[]; later=[]; ONLY=PAGE.get('staff_only')      # sound: written pitch -> when its note ends, counted from the start of the page
+if ONLY: import staff; ACC=staff.accidentals(ink,P,geo); SMALL=staff.graces(ink,P,geo,[(i['cx'],i['cy']) for i in items['staff'] if i['name'] in('head','half','whole','grace')]+[(i['cx'],i['cy']) for i in ACC if i['sure']>.7])
 for q,s in enumerate(geo['systems']):
     L=s['lines']; gap=(L[4]-L[0])/4; S=[i for i in items['staff'] if i['sys']==q]; T=[i for i in items['tab'] if i['sys']==q]
+    if ONLY: S=[i for i in S if i['name'] not in('sharp','natural') and not(i['name']=='rest2' and not L[0]-gap*.3<i['cy']<L[4]+gap*.3)]+[i for i in ACC if i['sys']==q]
     by=lambda n:[i for i in S if i['name']==n]
     H=[]
     for i in S:
@@ -55,6 +59,7 @@ for q,s in enumerate(geo['systems']):
             f=heads_in(i,gap,L); H+=[dict(x=x,y=y,k='head') for x,y,c in f]
             hidden+=[[q,float(x),float(y)] for x,y,c in f]
             if f: print('  clump in system',q+1,'x',int(i['cx']),'->',len(f),'heads, match',[c for *_,c in f])
+    if ONLY: H+=[dict(x=i['x'],y=i['y'],k='grace') for i in SMALL if i['sys']==q and not any(abs(h['x']-i['x'])<gap*.6 and abs(h['y']-i['y'])<gap*.6 for h in H)]
     first=min(h['x'] for h in H)
     for h in H:
         p=(L[4]-h['y'])/(gap/2); h['p']=round(p); h['err']=abs(p-h['p'])
@@ -62,9 +67,9 @@ for q,s in enumerate(geo['systems']):
         d=30+h['p']; h['name']=STEP[d%7]; h['oct']=d//7        # bottom line = E4 (30 steps above C0), written pitch
     off=lambda i,h:abs((i['y']+i['h']-gap*.5 if i['name']=='flat' else i['cy'])-h['y'])
     of=lambda i,h:0<h['x']-i['cx']<gap*(2.9 if i['name']=='flat' else 2.2) and off(i,h)<gap*.4                    # this sharp / flat / natural belongs to this head
-    nat=[dict(i,cy=i['y']+float(np.mean([r for r in range(i['h']) if np.ptp(np.flatnonzero(i['img'][r]))>i['w']*.6] or [i['h']/2]))) if i['h']>gap*1.8 else i for i in by('natural') if i['img'].any(1).all()]; nat=[dict(name='natural',cx=i['cx'],cy=np.mean([j['cy'] for j in nat if abs(j['cx']-i['cx'])<gap*.3 and abs(j['cy']-i['cy'])<gap*1.2])) for i in nat]      # may be in two pieces
+    nat=by('natural') if ONLY else [dict(i,cy=i['y']+float(np.mean([r for r in range(i['h']) if np.ptp(np.flatnonzero(i['img'][r]))>i['w']*.6] or [i['h']/2]))) if i['h']>gap*1.8 else i for i in by('natural') if i['img'].any(1).all()]; nat=[dict(name='natural',cx=i['cx'],cy=np.mean([j['cy'] for j in nat if abs(j['cx']-i['cx'])<gap*.3 and abs(j['cy']-i['cy'])<gap*1.2])) for i in nat]      # may be in two pieces
     key={STEP[(30+round((L[4]-i['cy'])/(gap/2)))%7] for i in by('sharp') if i['cx']<first-gap and not any(of(i,h) for h in H)}
-    edges=[geo['left']]+[b for b in s['bars'] if b>first]; edges=[b for n_,b in enumerate(edges) if n_==0 or b-edges[n_-1]>gap]
+    edges=[geo['left']]+sorted([b for b in s['bars'] if b>first]+(staff.thick(s['lines'],gap) if ONLY else [])); edges=[b for n_,b in enumerate(edges) if n_==0 or b-edges[n_-1]>gap]
     # what each head's stem says about its length
     def length(h):
         out=[]
@@ -102,9 +107,10 @@ for q,s in enumerate(geo['systems']):
             for i in by('sharp')+by('flat')+nat:
                 if of(i,h) and not any(o is not h and of(i,o) and abs(o['x']-h['x'])<gap*1.6 and off(i,o)<off(i,h) for o in hs+gr if o['k']!='rest'): acc[h['p']]=dict(sharp='#',flat='b').get(i['name'],'')
             h['n']=h['name']+acc.get(h['p'],'#' if h['name'] in key else '')+str(h['oct'])
+        if ONLY: cols,given=staff.rhythm(cols,ink,length,dots,METER.get(str(len(bars)+1),METER.get('all',6)),gap,warn,len(bars)+1)
         t=0; active=[]; col={}; ends={}; quiet={}; rests=[c for c in cols if all(h['k']=='rest' for h in c)]; cols=[c for c in cols if c not in rests or any(h['d']<4 for h in c)]      # a half rest away from any note is only a filled-up bar
         still=0; at_={}; n=len(bars)+1; size=METER.get(str(n),METER.get('all',6)); tick=lambda v:round(v*12)/12
-        for c in cols:
+        for c in cols if not ONLY else []:
             if active: t=min(e for e in active if e>t+1e-6) if any(e>t+1e-6 for e in active) else t
             if t>=size or t in col: warn('bar',n,'rhythm does not fit at',t); break
             for h in c:
@@ -125,12 +131,17 @@ for q,s in enumerate(geo['systems']):
                 if any(gap*.6<x-(right if right-h['x']>gap*.6 else h['x'])<gap*2 and abs(y-h['y'])<gap*.75 for x,y in dots): d=[max(d)*1.5]
                 active+= [tick(t+v) for v in d]; ends[id(h)]=tick(t+max(d)); still=max(still,tick(t+max(d)))
             col[t]=c
+        if ONLY:
+            for t,c in given: col[t]=[h for h in c if h['k']!='rest']; at_[t]=c[0]['x']; ends.update({id(h):t+h['long'] for h in c})
+            active=[size]
         TM=sorted({*range(size),*col}); NT=len(TM); slots=[col.get(v) or None for v in TM]; xs=[float(np.median([h['x'] for h in c])) if c else None for c in slots]
         if not col:                        # no head it knows, only strums or muted strings
             warn('bar',n,'no notes found'); bars.append(dict(tab=['']*size,low=['']*size,staff=' '.join('-'*size),x=[round(float(a+(b-a)*(k+.5)/size)/px)+12 for k in range(size)])); start+=size; continue
-        end=max((ends[id(h)] for h in cols[-1] if id(h) in ends),default=size)
+        end=size if ONLY else max((ends[id(h)] for h in cols[-1] if id(h) in ends),default=size)
         if abs(end-size)>.01 and max(active)==size: warn('bar',n,'the last note ends at',end,'eighths, not',size)
         if max(active)!=size: warn('bar',n,'adds up to',max(active),'eighths, not',size)
+        if ONLY:                            # no TAB: which string and fret is worked out for the whole page at once, below
+            later.append(dict(sys=q,a=a,b=b,TM=TM,slots=slots,xs=xs,at=at_,gr=gr,ends=ends,size=size,start=start,quiet=quiet,hold=[i['cx'] for i in by('fermata') if a<i['cx']<b])); bars.append({}); start+=size; continue
         # TAB numbers go to the column they stand under
         tb=[i for i in T if a<i['cx']<b and i['name'] and i['name'].isdigit()]
         tb.sort(key=lambda i:i['cx'])
@@ -222,6 +233,7 @@ for q,s in enumerate(geo['systems']):
         if g: d['grace_offset']=round(float(np.mean([min((x for c in tx for x in c if x>e[3]))-e[3] for e in g]))/px)
         signs+=[[n,k,round(float(i['cx']/px))+12] for k in('S','H','P','up','down','arpeggio') for i in by(k) if a<i['cx']<b and not(k=='S' and word(i))]
         bars.append(d); start+=size
+if later: bars=staff.play(later,ink,geo,P,O,warn,midi)
 json.dump(signs,open(work("signs.json"),"w"))      # printed playing signs [bar, name, x], for signs.py
 json.dump(dict(bars=bars,check=note,hidden_heads=hidden),open(work('bars.json'),'w'),ensure_ascii=False,indent=1)
 print(len(bars),'bars,',sum(len(s.split()) for b in bars for s in b['tab']),'notes,',len(note),'things to check')
