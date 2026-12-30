@@ -1,0 +1,20 @@
+[
+ ["staff", "head", 4219, 5172],
+ ["staff", "dot", 4353, 4905],
+ ["staff", "H", 4120, 4870],
+ ["staff", "S", 4258, 5886],
+ ["staff", "rest", 6299, 5160],
+ ["staff", "dot", 804, 7926],
+ ["staff", "rest", 3435, 8868],
+ ["staff", "ignore", 1473, 7716],
+ ["staff", "ignore", 1500, 7716],
+ ["staff", "ignore", 5058, 5636],
+ ["staff", "ignore", 5085, 5636],
+ ["staff", "ignore", 5352, 5614],
+ ["staff", "ignore", 5380, 5614],
+ ["staff", "ignore", 5744, 5638],
+ ["staff", "ignore", 5716, 5641],
+ ["staff", "down", 3152, 4880],
+ ["staff", "sharp", 443, 5232],
+ ["staff", "up", 4764, 5437]
+]
