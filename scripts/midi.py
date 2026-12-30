@@ -9,7 +9,7 @@ def write(path,ev,bars,bpm,time="6/8",sharps=1):
     for i,e in enumerate(ev):
         if not e['s'] or e['k']=='d': continue                                        # silence: ends every string, sounds nothing itself
         nx=min([x['b'] for x in ev[i+1:] if x['s'] in(e['s'],0)]+[e['b']+6,end+2]); a=max(0,round(e['b']*E)); z=a+30 if e['k']=='x' else max(a+20,round(nx*E)-2)
-        ms+=[(a,1,bytes([0x90,e['midi'],int(e['v']*105)])),(z,0,bytes([0x80,e['midi'],0]))]
+        ms+=[(a,1,bytes([0x90,e['midi'],min(127,int(e['v']*105))])),(z,0,bytes([0x80,e['midi'],0]))]
     ms.sort(key=lambda q:q[:2])
     def vl(n):
         b=[n&127]

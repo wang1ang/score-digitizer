@@ -1,5 +1,5 @@
 """Shared paths. Every script is called as: python scripts/<name>.py <score>"""
-import json,os,shutil,subprocess,sys
+import hashlib,html,json,os,shutil,subprocess,sys,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
 if len(sys.argv)<2: sys.exit('usage: python '+sys.argv[0]+' <score folder name under scores/>')
@@ -20,9 +20,20 @@ def photo(out,zoom=1):
     return im
 PIECE=PAGE.get('piece',PAGE['title'])           # pages of one piece share a player
 DIST=TOP/'dist'/PIECE; DIST.mkdir(parents=True,exist_ok=True)
+def old_syntax(f):
+    """player.js rewritten for the browsers inside phone apps (Chrome 61); kept in build/ until it changes"""
+    s=f.read_bytes(); to=ROOT/'build'/f'player-{hashlib.sha1(s).hexdigest()[:12]}.js'
+    if not to.exists():
+        t=Path(tempfile.mkdtemp(dir=to.parent))/'player.js'
+        subprocess.run(['npx','--yes','esbuild@0.28.2',str(f),'--target=chrome61,es2017','--charset=utf8','--log-level=warning',f'--outfile={t}'],check=True); t.replace(to); t.parent.rmdir()
+        for q in to.parent.glob('player-*.js'):
+            if q!=to: q.unlink(missing_ok=True)
+    return to
 def copy_player():
-    """the player and the recorded notes this piece uses, next to the pages"""
-    shutil.copyfile(ROOT/'player'/'player.js',DIST/'player.js'); all_=(ROOT/'player'/'guitar.js').read_text()
+    """the page, the player and the recorded notes this piece uses, next to the notes"""
+    shutil.copyfile(old_syntax(ROOT/'player'/'player.js'),DIST/'player.js'); shutil.copyfile(ROOT/'player'/'style.css',DIST/'style.css')
+    (DIST/f'{PIECE}.html').write_text((ROOT/'player'/'page.html').read_text().replace('{{title}}',html.escape(PIECE)).replace('{{scripts}}','\n'.join(f'<script src="./{n}.js"></script>' for n in ['player','guitar',*piece_pages()])))
+    all_=(ROOT/'player'/'guitar.js').read_text()
     js=(DIST/'player.js').read_text()+all_+''.join((DIST/f'{n}.js').read_text() for n in piece_pages() if (DIST/f'{n}.js').exists())
     keys=json.loads(subprocess.run(['node','-'],input=js+'console.log(JSON.stringify(Score.used(Score.pages)))',stdout=subprocess.PIPE,check=True,text=True).stdout)
     head,*notes=all_.splitlines(True)         # one note a line

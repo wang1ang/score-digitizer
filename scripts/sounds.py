@@ -34,4 +34,5 @@ def one(f):
     return (STRING[s],m),base64.b64encode(mp3).decode()
 with ThreadPoolExecutor(6) as p: S=sorted(p.map(one,Path(sys.argv[1]).glob('*_Vel02_*.wav')))
 f=Path(__file__).parent.parent/'player'/'guitar.js'
-f.write_text('/* Meta Steel Guitar, CC0, https://github.com/facebookincubator/Meta-open-sound : trimmed, tuned and levelled. "string midi" */\n'+''.join(f'Score.sounds({json.dumps({f"{s} {m}":d})})\n' for (s,m),d in S)); print(len(S),'notes',f.stat().st_size//1024,'KB')
+strokes=[q for q in f.read_text().splitlines(1) if '{"0 ' in q] if f.exists() else []      # made by strokes.py
+f.write_text('/* Meta Steel Guitar, CC0, https://github.com/facebookincubator/Meta-open-sound : trimmed, tuned and levelled. "string midi" */\n'+''.join(f'Score.sounds({json.dumps({f"{s} {m}":d})})\n' for (s,m),d in S)+''.join(strokes)); print(len(S),'notes',f.stat().st_size//1024,'KB')
