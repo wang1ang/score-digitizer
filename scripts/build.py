@@ -7,9 +7,21 @@ T0=PAGE['title']
 G=json.load(open(work('path.json'))); R=json.load(open(work('restamp.json'))); SY='<defs>'+''.join(f'<path id="s{i}" d="{d}"/>' for i,d in enumerate(R['shapes']))+'</defs>'+''.join(f'<use href="#s{i}" x="{x}" y="{y}"/>' for i,x,y in R['places'])
 # string.fret, g=grace, l=slurred (H/P/SL), n r t=harmonics, x=muted, d=knock: d7.0 on the body, d7.1 nails on the strings, d7.2 little finger on the top, d7.3 palm on the body with a nail, d7.4 the muted strings of this moment are frailed
 FOUND=json.load(open(work('bars.json')))['bars']; BARS=BARS or FOUND     # hand-checked notes win over recognized ones
+def tremolo(m):
+    """"tremolo": {"0": 8}: this slot is struck so many times, there and back, until the next one"""
+    n={int(k):v for k,v in m.get('tremolo',{}).items()}
+    if not n: return m
+    t=m.get('t') or list(range(len(m['tab']))); ends=[*t[1:],m.get('len',6)]; o={k:[] for k in('tab','x','staff','low','strum','loud')}; o['t']=[]; last=[]; st=m['staff'].split()
+    for i,a in enumerate(m['tab']):
+        c=n.get(i,1)
+        for j in range(c):
+            for k,v in dict(tab=a,x=m['x'][i],staff=st[i],low=(m.get('low') or ['']*len(t))[i],strum='v^'[j%2] if c>1 else m.get('strum','-'*len(t))[i],loud=(m['loud'][i] if 'loud' in m else 0)+((1.5 if (t[i]+(ends[i]-t[i])*j/c)%2<.01 else -.5) if c>1 else 0),t=round(t[i]+(ends[i]-t[i])*j/c,4)).items(): o[k].append(v)
+        last.append(len(o['t'])-1)
+    return {**{k:v for k,v in m.items() if k!='tremolo'},**o,'staff':' '.join(o['staff']),'strum':''.join(o['strum']),**({'hold':[last[k] for k in m['hold']]} if 'hold' in m else {})}
+BARS=[tremolo(m) for m in BARS]
 M=[(m['tab'],m['x']) for m in BARS]
 LOW=[m.get('low') or (f['low'] if f and len(f['low'])==len(m['tab']) else ['']*len(m['tab'])) for m,f in zip(BARS,FOUND+[None]*len(BARS))]                    # bass voice, from the stems
-Mj=[dict(n=n,x=x,a=int(m.get('arpeggio',False)),gx=m.get('grace_offset',0),**({'t':m['t']} if 't' in m else {}),**({'r':m['strum']} if 'strum' in m else {}),**{k:m[k] for k in('hit','to','from','tight','clear','fade','loud') if k in m}) for m,(n,x) in zip(BARS,M)]
+Mj=[dict(n=n,x=x,a=int(m.get('arpeggio',False)),gx=m.get('grace_offset',0),**({'t':m['t']} if 't' in m else {}),**({'r':m['strum']} if 'strum' in m else {}),**{k:m[k] for k in('hit','to','from','tight','clear','fade','loud','bend','pizz') if k in m}) for m,(n,x) in zip(BARS,M)]
 for m,v in zip(Mj,LOW): m['low']=v
 HOLD=2                                                            # a fermata: this many eighths longer
 for m,b in zip(Mj,BARS):
@@ -32,6 +44,14 @@ for i,(m,s) in enumerate(zip(M,staff)):
         if w!=e: bad+=1; print('MISMATCH m',i+1,'pos',p+1,w,e)
 print('TAB vs staff mismatches:',bad)
 if bad: sys.exit(1)
+if PAGE.get('staff_only'):                                       # no TAB to point at: a played note is marked on its own head. "tab" only says how far down the cursor reaches
+    gap=(G['tab'][0][0]-G['staff'][0])/12
+    for m,b in zip(Mj,BARS):
+        m['y']=[]
+        for a,w in zip(b['tab'],b['staff'].split()):
+            y={N.index(x[0])+('#' in x)-('b' in x)+12*(int(o)+1):round(G['staff'][b['row']]+(38-'CDEFGAB'.index(x[0])-7*int(o))*gap/2,1) for x,o in re.findall(r'([A-G][#b]?)(\d)',w)}      # F5 lies on the top line
+            m['y'].append({s_:y[O[int(s_)]+above(k,int(f),int(at or 0))+12] for k,s_,f,at in(re.fullmatch(NOTE,q).groups() for q in a.split()) if k not in('x','d')})
+    G['tab']=[[y+8*gap]*6 for y in G['staff']]; G['staff']=[y-gap for y in G['staff']]
 order=lambda s:[i-1 for r in s.split() for i in range(int(r.split('-')[0]),int(r.split('-')[-1])+1)]      # "play": bars of the whole piece in the order they are played, "1-16 9-15 ..."
 js=(ROOT/'player'/'player.js').read_text()
 data=dict(title=T0,bpm=PAGE['bpm'],capo=PAGE['capo'],open=O,**({'play':order(PAGE['play'])} if 'play' in PAGE else {}),**{k:PAGE[k] for k in('accent','held','roll','sweep') if k in PAGE},**{k:G[k] for k in('w','h','sx','tab','staff')},ink=bands(short(R['d'])),lines=''.join(q for q,_,_ in short(G['lines']+R['lines'])),shapes=R['shapes'],places=R['places'],bars=Mj)
