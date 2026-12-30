@@ -18,4 +18,5 @@ h=re.sub(r'<script src="([^"]+)"></script>',lambda m:'<script>'+(DIST/m[1]).read
 f=DIST/f'{PIECE}（单文件）.html'; f.write_text(h); print('written to',f)
 got=browser.run("""onerror=e=>fetch('/result?ERR '+e);Score.opened.then(p=>p.render()).then(b=>{const L=b.getChannelData(0),R=b.getChannelData(1),o=new Float32Array(2*L.length);for(let i=0;i<L.length;i++){o[2*i]=L[i];o[2*i+1]=R[i]}return fetch('/audio',{method:'POST',body:o})}).catch(e=>fetch('/result?ERR '+e))""",[f'--screenshot={WORK/"export.png"}'],170,180)
 if not got or isinstance(got[0],str): raise SystemExit(f'no audio: {got}')
+subprocess.run(['ffmpeg','-v','error','-y','-f','f32le','-ar','48000','-ac','2','-i','-','-ac','1','-ar','22050',WORK.parent/piece_pages()[0]/'played.wav'],input=got[0],check=True)      # as the page plays it, for follow.py: the levelling below lifts quiet sections
 subprocess.run(['ffmpeg','-v','error','-y','-f','f32le','-ar','48000','-ac','2','-i','-','-af','loudnorm=I=-17:TP=-1.5:LRA=11','-ar','48000','-c:a','aac','-b:a','192k',DIST/f'{PIECE}.m4a'],input=got[0],check=True); print('audio',len(got[0])//8//48000,'s')
