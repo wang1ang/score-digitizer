@@ -96,12 +96,76 @@ def trim(i):
     while b-a>34 and thin(a): a+=1
     while b-a>34 and thin(b-1): b-=1
     return i if (a,b)==(0,m.shape[1]) or b-a<30 else {**i,'x':i['x']+a,'w':b-a,'img':m[:,a:b]}
+def photo_dark(k=.62): g=cv2.imread(work('gray.png'),0); return np.uint8(g<np.percentile(g,80)*k)
+undrawn=[]; READ=json.load(open(work('read.json'))) if ONE else {}
+def not_stems():
+    """staff only: the uprights of sharps and naturals between small notes were taken for stems. A stem has a head at its side: what has none is no stem, and goes back to what is traced"""
+    before=np.load(work('before.npy'))>0
+    for q,s in enumerate(geo['systems']):
+        gap=(s['lines'][4]-s['lines'][0])/4; H=[(i['cx'],i['cy'],i['name']=='grace',i['w']) for ps in P['staff'] for i in ps if i['sys']==q and i['name'] in('head','half','diamond','diamond2','grace')]+[(x,y,False,gap*1.2) for g,x,y in hidden if g==q]+[(i['x'],i['y'],True,gap*.7) for i in READ['graces'] if i['sys']==q]
+        yy,xx=np.mgrid[-12:13,-12:13]; disc=yy*yy+xx*xx<150; full=lambda x,y:y>12 and x>12 and before[int(y)-12:int(y)+13,int(x)-12:int(x)+13][disc].mean()>.97
+        solid=lambda x,e,side:any(full(x+side*gap*.5,e+d) for d in range(-int(gap*.3),int(gap*.3)+1,3)) and not before[int(e-gap*.3):int(e+gap*.3),int(x-side*gap*.5)].mean()>.5
+        for v in list(s['stems']):
+            x=v['x']; on=[b for b in s['beams'] if b['a']-9<x<b['e']+9 and v['t']-gap*.5<np.interp(x,[b['a'],b['e']],[b['ya'],b['ye']])<v['u']+gap*.5]; up=bool(on) and np.interp(x,[on[0]['a'],on[0]['e']],[on[0]['ya'],on[0]['ye']])<(v['t']+v['u'])/2
+            if any((abs(X-x)<(gap*.5 if small else max(gap*.8,w*.62))) and v['t']-gap<Y<v['u']+gap and (not on or (X<x+4 if up else X>x-4)) for X,Y,small,w in H): continue
+            if not on and (solid(x,v['t'],1) or solid(x,v['u'],-1)): print(f"  a solid head without a name: system {q+1}, x {x:.0f}, {v['t']:.0f}-{v['u']:.0f}"); continue
+            if on and any(abs(h[0]+(gap*.58 if up else -gap*.58)-x)<gap*.4 and 0<(h[1]-v['u'] if up else v['t']-h[1])<gap*5 for h in H if not h[2]) and abs(np.interp(x,[on[0]['a'],on[0]['e']],[on[0]['ya'],on[0]['ye']])-(v['t'] if up else v['u']))<on[0]['t']: continue      # begins at a beam, its head is farther on
+            t,u,x0=int(v['t'])-3,int(v['u'])+4,int(x)-11; w=before[t:u,x0:x0+23].astype(np.uint8).copy(); yy,xx=np.mgrid[t:t+w.shape[0],x0:x0+23]
+            for b in s['beams']: c=np.interp(xx[0],[b['a'],b['e']],[b['ya'],b['ye']]); w[(abs(yy-c)<b['t']/2+5)&(xx>b['a']-9)&(xx<b['e']+9)]=0
+            for l in s['lines'][:5]: w[abs(yy-l)<5]=0
+            on_=np.flatnonzero(w[:,6:17].any(1)); w=cv2.morphologyEx(np.pad(w,((12,12),(0,0))),cv2.MORPH_CLOSE,np.ones((13,1),np.uint8))[12:-12]      # closed again where a staff line crossed it
+            for b in s['beams']: c=np.interp(xx[0],[b['a'],b['e']],[b['ya'],b['ye']]); w[(abs(yy-c)<b['t']/2+5)&(xx>b['a']-9)&(xx<b['e']+9)]=0
+            if not any(i['name'] in('sharp','flat') and abs(i['cx']-x)<gap*.45 and i['cy']-gap*1.6<(v['t']+v['u'])/2<i['cy']+gap*1.6 for ps in P['staff'] for i in ps): rest[t:u,x0:x0+23]|=w      # their own look has the uprights
+            undrawn.append((x,v['t'],v['u'])); s['stems'].remove(v); print(f"  no head at its side, not a stem: system {q+1}, x {x:.0f}, {v['t']:.0f}-{v['u']:.0f}")
+def circles():
+    """those that were read, and what is as clearly a circle in the photo: a dark ring, white inside and outside. Seen away from the staff lines"""
+    f=photo_dark(.7).astype(np.float32); free=np.ones_like(f); gap=(geo['systems'][0]['lines'][4]-geo['systems'][0]['lines'][0])/4; got=[(r['x'],r['y'],r['r']) for r in READ['rings']]; hits=[]
+    for s in geo['systems']:
+        for l in s['lines'][:5]: free[int(l)-6:int(l)+7]=0
+        for v in s['stems']: free[int(v['t']):int(v['u']),int(v['x'])-6:int(v['x'])+7]=0
+    F=lambda m,k:cv2.filter2D(m,-1,k.astype(np.float32),borderType=cv2.BORDER_CONSTANT); part=lambda k:F(f*free,k)/np.maximum(F(free,k),k.sum()*.35)
+    for R in range(int(gap*.6),int(gap*.95),2):
+        z=R+11; Y,X=np.mgrid[-z:z+1,-z:z+1]; D=np.hypot(X,Y); v=part(abs(D-R)<1.8)-.6*part((D<R-5)&(D>R-9))-.6*part((D>R+5)&(D<R+9))
+        for c in range(200):
+            y,x=np.unravel_index(v.argmax(),v.shape); c=v[y,x]
+            if c<.5: break
+            hits.append((float(c),int(x),int(y),R)); v[max(0,y-R):y+R,max(0,x-R):x+R]=-1
+    out=[]; signs=[(i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name'] in('sharp','flat','natural')]+[(i['cx'],i['cy']) for i in READ['accidentals']]
+    for x,y,r in got:
+        b=max([h for h in hits if np.hypot(h[1]-x,h[2]-y)<gap*.2],default=None); out.append(b[1:] if b else (x,y,r))
+    for c,x,y,R in sorted(hits,reverse=True):
+        if any(abs(x-a)<gap*.75 and abs(y-b)<gap*1.2 for a,b in signs): continue      # between the strokes of a sharp
+        if any(np.hypot(x-a,y-b)<gap for a,b,_ in out) or not .08<ink[y-R+9:y+R-8,x-R+9:x+R-8].mean()<.75: continue
+        t=np.radians(np.arange(0,360,5)); all_=np.max([f[np.int32(np.round(y+(R+d)*np.sin(t))),np.int32(np.round(x+(R+d)*np.cos(t)))] for d in range(-3,4)],0).mean(); inn=np.mean([f[np.int32(np.round(y+(R-7)*np.sin(t))),np.int32(np.round(x+(R-7)*np.cos(t)))]])
+        if all_<.93 or inn>.5: continue      # closed all around
+        out.append((x,y,R)); print(f'  one more circle {x},{y} radius {R} ({c:.0%})')
+    return out
+def as_traced(i,n):
+    """staff only: numbers in circles and the small ones of grace notes keep their own look, and the lumps of a natural are no dots"""
+    if re.fullmatch(r'f\d',n): return i['h']<high*.86 or any(np.hypot(i['cx']-x,i['cy']-y)<r*.9 for x,y,r in RINGS)
+    if n=='grace' and i['h']>i['w']*.75 and ink[max(0,i['y']-12):i['y']+i['h']+12,max(0,i['x']-12):i['x']+i['w']+12].sum()<=i['img'].sum()*1.03: return True      # nothing touches it: the dot of a fermata
+    if n=='dot' and i['img'].sum()<DOT*.72: return True      # of an abbreviation, smaller than those of notes
+    return n in('dot','grace') and any(abs(i['cx']-x)<14 and t<i['cy']<u for x,t,u in undrawn)
+def on_bar(i):
+    """staff only: the end of a bar line, thickened where it meets the staff line, is no dot"""
+    s=geo['systems'][i['sys']]; return i['name']=='dot' and any(abs(i['cx']-b)<8 for b in s['bars']) and s['lines'][0]-20<i['cy']<s['lines'][4]+20
+RINGS=[]
+if ONE:
+    for ps in P['staff']:
+        for i in [i for i in ps if on_bar(i)]: ps.remove(i); rest[i['y']-3:i['y']+i['h']+3,i['x']-3:i['x']+i['w']+3]=0; print(f"  end of a bar line, no dot: {i['cx']:.0f},{i['cy']:.0f}")
+    P['staff']=[ps for ps in P['staff'] if ps]
+DOT=float(np.median([i['img'].sum() for ps in P['staff'] for i in ps if i['name']=='dot'] or [0]))
+if ONE:                                                              # beams drawn without their stems belong to a row like the others
+    for a,e,ya,ye,t in geo.pop('late',[]): min(geo['systems'],key=lambda s:abs(s['lines'][2]-(ya+ye)/2))['beams'].append(dict(a=a,e=e,ya=ya,ye=ye,t=t))
+if ONE: not_stems(); RINGS=circles(); high=float(np.median([i['h'] for ps in P['staff'] for i in ps if re.fullmatch(r'f\d',i['name'] or '')] or [0]))
 votes=Votes(ink,geo); sym=[];lines=[]; sysm=geo['systems']; looks={}; groups={}; best={}; heads=[]; looks_of={}
 least={n:min(i['h'] for p in P['staff'] for i in p if i['name']==n) for n in('rest','rest8') if any(p[0]['name']==n for p in P['staff'])}
 for kind,ps in P.items():
     for p in ps:
         n=p[0]['name']
         if n is None or n in KEEP: continue
+        if ONE: p=[i for i in p if not as_traced(i,n)]
+        if not p: continue
         size='small' if kind=='tab' and not(p[0]['name']=='5' and p[0]['h']>53 and trim(p[0])['w']>=40) and (p[0]['h']<58 or p[0]['h']<62 and p[0]['w']<40) else ''
         if n in least and p[0]['h']>least[n]*1.2: size='large'         # the rests between the strings are larger than those on the staff
         groups.setdefault((kind,n,size),[]).extend(p); best.setdefault((kind,n,size),p)     # piles come largest first
@@ -268,7 +332,7 @@ def wipe(m,x,y,rim=13):
     m=np.pad(m,14).astype(np.uint8); a,b=int(round(y-m.shape[0]/2)),int(round(x-m.shape[1]/2)); z=cv2.morphologyEx(m,cv2.MORPH_CLOSE,np.ones((25,25),np.uint8)); rest[a:a+m.shape[0],b:b+m.shape[1]]&=1-cv2.dilate(z,np.ones((rim,rim),np.uint8))
 def lost_hollow():
     global count
-    score=compare(); known=[(q,x,y,'half') for q,x,y in heads]+[(i['sys'],i['cx'],i['cy'],'whole') for ps in P['staff'] for i in ps if i['name']=='whole']
+    score=compare(); known=[(q,x,y,'half') for q,x,y in heads]+[(q,x,y,'filled') for q,x,y in hidden]+[(i['sys'],i['cx'],i['cy'],'whole') for ps in P['staff'] for i in ps if i['name']=='whole']
     for n in('half','whole'):
         if n not in looks_of: continue
         m,(dx,dy)=core_of(looks_of[n]); fine=[]
@@ -286,46 +350,47 @@ def lost_hollow():
             if any(a==q and abs(b-x)<g*.75 and abs(d-y)<g*.75 and (abs(b-x)<g*.7 and abs(d-y)<g*.4 or np.hypot(b-x,d-y)<g*.8) for a,b,d,_ in known): continue
             known.append((q,x,y,n)); wipe(m,x+dx,y+dy); sym.append(place(looks_of[n],x,y)); count+=1; print(f'  one more {n}, system {q+1}: {x:.0f},{y:.0f} ({c/2:.0%})')
             if n=='half': heads.append((q,float(x),float(y)))
-def lost_digits():
+def hollow_anywhere():
+    """staff only: a hollow head far from any that was found, crossed by a slur or by ledger lines. Black where the head is, white in its hole and around it: nothing else on a page is all three"""
     global count
-    score=compare(); g=(sysm[0]['lines'][4]-sysm[0]['lines'][0])/4; digits={n:(core_of(o),o) for n,o in looks_of.items() if re.fullmatch(r'f[02-9]',n)}      # not the 1: an i or a scrap of a stem looks like it
-    seen=[]
-    for x,y,w,h,a in cv2.connectedComponentsWithStats(cv2.morphologyEx(rest,cv2.MORPH_CLOSE,np.ones((15,15),np.uint8)))[2][1:]:
-        if not(g*.2<w<g*1.1 and g*.45<h<g*1.35): continue
-        best=(0,)
-        for n,((m,(dx,dy)),o) in digits.items():
-            for v in range(int(y+h/2-g*.3),int(y+h/2+g*.3),3):
-                for u in range(int(x+w/2-g*.25),int(x+w/2+g*.25),3):
-                    a,b=score(m,u,v); best=max(best,(min(a,b)+(a+b)/9,n,u,v))
-        if best[0]<1.1: continue
-        c,n,u,v=best; (m,(dx,dy)),o=digits[n]
-        if any(abs(u-a)<g*.4 and abs(v-b)<g*.5 for a,b in seen): continue
-        seen.append((u,v)); wipe(m,u,v); sym.append(place(o,u-dx,v-dy)); count+=1; print(f'  one more {n}: {u},{v} ({c:.2f})')
+    if 'half' not in looks_of: return
+    g0=cv2.imread(work('gray.png'),0); dark=(g0<np.percentile(g0,80)*.62).astype(np.float32); free=np.ones_like(dark); K=lambda m,k:cv2.dilate(m,np.ones((k,k),np.uint8)); F=lambda a,k:cv2.filter2D(a,-1,k.astype(np.float32),borderType=cv2.BORDER_CONSTANT)
+    for s in sysm:
+        L=s['lines']; g=(L[4]-L[0])/4
+        for k in range(-5,11): Y=int(L[0]+k*g); free[Y-6:Y+7]=0 if 0<=k<5 else free[Y-6:Y+7]
+    m,(dx,dy)=core_of(looks_of['half']); m=np.pad(m,((9,10-m.shape[0]%2),(9,10-m.shape[1]%2))); full=cv2.morphologyEx(m,cv2.MORPH_CLOSE,np.ones((25,25),np.uint8)); share=lambda k:F(dark*free,k)/np.maximum(F(free,k),k.sum()*.35)
+    hole=(full>0)&(K(m,5)==0); seen=F(free,hole); h=np.where(seen>hole.sum()*.15,1-F(dark*free,hole)/np.maximum(seen,1),0)      # a line may run through its middle: what is left of the hole counts
+    a,b=share(cv2.erode(m,np.ones((5,5),np.uint8))),1-share((K(m,7)==0)&(K(m,19)>0)); c=np.where((a>.96)&(b>.7)&(h>.55),a+b+h,0)
+    while c.max()>0:
+        y,x=np.unravel_index(c.argmax(),c.shape); v=c[y,x]; c[max(0,y-30):y+31,max(0,x-40):x+41]=0; q=min(range(len(sysm)),key=lambda q:abs(np.mean(sysm[q]['lines'][:5])-y)); L=sysm[q]['lines']; g=(L[4]-L[0])/4
+        if any(np.hypot(X-x,Y-y)<g*.6 for _,X,Y in heads+hidden): continue
+        x-=dx; y=L[4]-round((L[4]-(y-dy))/(g/2))*g/2+(hoff or 0); wipe(m,x+dx,y+dy); sym.append(place(looks_of['half'],x,y)); count+=1; heads.append((q,float(x),float(y))); print(f'  a hollow head by itself, system {q+1}: {x:.0f},{y:.0f} ({v/3:.0%})')
 def rings():
-    """string numbers in a circle: the circle is drawn as one, the number stays"""
+    """string numbers in a circle: the circle is drawn as one, the number is a small copy of the page's own"""
     global count
-    score=compare(); g=(sysm[0]['lines'][4]-sysm[0]['lines'][0])/4; got=[]
-    def ring(R,t): n=int(R)+3; Y,X=np.mgrid[-n:n+1,-n:n+1]; d=np.hypot(X,Y); return np.uint8(abs(d-R)<t/2)
-    for x,y,w,h,a in cv2.connectedComponentsWithStats(cv2.morphologyEx(rest,cv2.MORPH_CLOSE,np.ones((15,15),np.uint8)))[2][1:]:
-        if not(g*.9<w<g*2 and g*.5<h<g*2): continue
-        best=max((min(score(ring(R,5),u,v)),R,u,v) for R in range(int(g*.52),int(g*.75),2) for v in range(int(y+h/2-g*.45),int(y+h/2+g*.45),3) for u in range(int(x+w/2-g*.25),int(x+w/2+g*.25),3))
-        _,R,u,v=best; m=ring(R,5); Y,X=np.mgrid[-(m.shape[0]//2):m.shape[0]//2+1,-(m.shape[1]//2):m.shape[1]//2+1]; part=(np.degrees(np.arctan2(Y,X))%360)//45
-        if best[0]<.7 or min(score(m,u,v)[0] if (z:=m*(part==k)).sum()==0 else score(z,u,v)[0] or 1 for k in range(8))<.6: continue      # closed all around: not a C
-        if any(np.hypot(u-a,v-b)<g for _,a,b in heads) or not any(s['lines'][0]-g*4<v<s['lines'][4]+g*4.2 for s in sysm): continue
-        got.append(best)
-    if not got: return
-    R=float(np.median([b[1] for b in got])); k=lambda r:[('M',[(r,0)]),*[('C',[(r*a,r*b) for a,b in z]) for z in(((1,.5523),(.5523,1),(0,1)),((-.5523,1),(-1,.5523),(-1,0)),((-1,-.5523),(-.5523,-1),(0,-1)),((.5523,-1),(1,-.5523),(1,0)))],('Z',[])]
-    back=lambda r:[('M',[(r,0)]),*[('C',[(r*a,-r*b) for a,b in z]) for z in(((1,.5523),(.5523,1),(0,1)),((-.5523,1),(-1,.5523),(-1,0)),((-1,-.5523),(-.5523,-1),(0,-1)),((.5523,-1),(1,-.5523),(1,0)))],('Z',[])]
-    o=(ring(R,6),k(R+3)+back(R-3))
-    for c,_,u,v in got: m=np.pad(ring(R,16),12); a,b=v-m.shape[0]//2,u-m.shape[1]//2; rest[a:a+m.shape[0],b:b+m.shape[1]]&=1-m; sym.append(place(o,u,v)); count+=1
-    print(f'  {len(got)} circles drawn, radius {R:.0f}')
-if ONE: lost_hollow(); lost_digits(); rings()
+    score=compare(); small={}
+    for x,y,r in list(RINGS):
+        Y,X=np.mgrid[-60:61,-60:61]; D=abs(np.hypot(X,Y)-r); o=(np.uint8(D<3),oval(r+2.5,r+2.5,0)+[(c,[(a,-b) for a,b in p]) for c,p in oval(r-2.5,r-2.5,0)])
+        best=[]
+        for n in '123456':
+            if 'f'+n not in looks_of: continue
+            if (n,r) not in small: m=looks_of['f'+n][0].astype(np.float32); k=r*1.32/core_of(looks_of['f'+n])[0].shape[0]; small[n,r]=outline(cv2.resize(m,None,fx=k,fy=k,interpolation=cv2.INTER_AREA))
+            best.append(max((sum(score(small[n,r][0],x+a,y+b)),n,x+a,y+b) for a in range(-6,7,2) for b in range(-6,7,2)))
+        told_=next((str(i['n']) for i in READ['rings'] if np.hypot(i['x']-x,i['y']-y)<r*.5),None); b=max(best,default=None); own=next((v for v in best if v[1]==told_),None)
+        print(f'  circle {x},{y}: read as {told_}, looks like',' '.join(f'{v[1]}:{v[0]/2:.0%}' for v in sorted(best,reverse=True)[:3]))
+        if not told_ and best and b[0]<1.5: RINGS.remove((x,y,r)); print('   no number in it, no circle'); continue
+        rest[y-60:y+61,x-60:x+61]&=1-np.uint8(D<8); sym.append(place(o,x,y)); count+=1
+        b=own if own and own[0]>b[0]-.12 else b if not told_ else None
+        if b and b[0]>1.4: rest[y-60:y+61,x-60:x+61]&=1-np.uint8(np.hypot(X,Y)<r); sym.append(place(small[b[1],r],b[2],b[3])); count+=1
+    print(f'  {len(RINGS)} circles drawn')
+if ONE: lost_hollow(); hollow_anywhere(); rings()
 for _ in range(3) if PAGE.get('by_hand') or PAGE.get('staff_only') else ():                    # each one found helps its neighbours
     ties+=[(q,x,y) for q,x,y in map(tuple,hidden) if (q,x,y) not in ties and (told(q,x,y) or symbols.tied(ink,q,x,y,sysm[q]['lines'],diamonds+ties))]
 for q,x,y in hidden:
     dia=(q,x,y) in ties
-    L=sysm[q]['lines']; g=(L[4]-L[0])/8; y=L[4]-round((L[4]-y)/g)*g+hoff; m=head[0]; r=np.zeros_like(rest)
+    L=sysm[q]['lines']; g=(L[4]-L[0])/8; y0_=y; y=L[4]-round((L[4]-y)/g)*g+hoff; m=head[0]; r=np.zeros_like(rest)
     a,b=int(round(y-m.shape[0]/2)),int(round(x-m.shape[1]/2)); r[a:a+m.shape[0],b:b+m.shape[1]]=m
+    if ONE: up=int(round(y0_-y)); r|=np.roll(r,up,0) if abs(up)<g else 0      # the print itself may lie a little beside its line
     w=(slice(a-60,a+m.shape[0]+60),slice(b-60,b+m.shape[1]+60)); rim=cv2.dilate(r[w],np.ones((25,25),np.uint8)); z=rest[w].copy(); out=z&(1-rim)
     n_,l,s,_=cv2.connectedComponentsWithStats(out); far=np.isin(l,[i for i in range(1,n_) if s[i,4]>60]).astype(np.uint8)
     rest[w]=far|(z&rim&cv2.dilate(far,np.ones((27,27),np.uint8))&(1-cv2.erode(r[w],np.ones((5,5),np.uint8)))) if far.any() else out
@@ -360,10 +425,19 @@ for q,s in enumerate(sysm):
         if ks: a,b=int(x-gap*1.3),int(x+gap*1.3); end=int(L[4]+ks[-1]*gap); r=slice(max(0,end-int(gap*.3)),int(L[2])) if ks[0]<0 else slice(int(L[2]),end+int(gap*.3)); rest[r,a:b]&=1-led[r,a:b]      # from the staff to its last one only: a harmonic above keeps its lines, a tie beyond stays whole
 for q,n,x,y in letters:                                              # crosses drawn by hand below the staff
     L=sysm[q]['lines']; gap=(L[4]-L[0])/4; want+=[(x,L[4]+k*gap) for k in range(1,6) if n in('x','X') and y>L[4]+k*gap-gap*.3]
-half=float(np.median(old))/2; got=[]
+half=float(np.median(old))/2; got=[]; DARK=photo_dark(.7) if ONE else None
+def printed(x,Y):
+    """staff only: how long the ledger line is that the photo shows near this place; 0: none"""
+    best=0
+    for y in range(int(Y-gap*.35),int(Y+gap*.35)):
+        r=DARK[y-1:y+2,int(x-gap*2):int(x+gap*2)].any(0); c=len(r)//2; l,u=(np.flatnonzero(~v) for v in(r[c::-1],r[c:])); a,b=(int(v[0]) if len(v) else c for v in(l,u))
+        if min(a,b)>gap*.66: best=max(best,a+b)
+    return best
 if half>gap*1.1: half=float(np.median([w for w in old if w<gap*2.2] or old))/2      # most of the long ones were something else, such as those of neighbouring heads run together
+if ONE and (w:=[v for v in(printed(x,Y) for x,Y in want) if gap*1.4<v<gap*2.4]): half=float(np.median(w))/2; print(f'  ledger lines {2*half:.0f} long')
 for x,Y in want:
     if any(abs(x-u)<gap*.4 and abs(Y-v)<2 for u,v in got): continue     # shared by a chord
+    if ONE and not printed(x,Y): print(f'  no ledger line in the photo {x:.0f},{Y:.0f}'); continue
     got.append((x,Y)); lines.append(f'M{(x-half)*S:.2f} {(Y-2)*S:.2f}H{(x+half)*S:.2f}V{(Y+3)*S:.2f}H{(x-half)*S:.2f}Z'); view[int(Y-2):int(Y+3),int(x-half):int(x+half)]=1
 n_,l,s_,c_=cv2.connectedComponentsWithStats(rest)
 for i in range(1,n_):                                                # a printed one that ran at a slant: drawn above, so its trace goes
@@ -374,6 +448,7 @@ for q,x,y in graces:                                                 # a grace n
     for Y in [L[0]-k*gap for k in range(1,6) if y<L[0]-k*gap+gap*.3]+[L[4]+k*gap for k in range(1,6) if y>L[4]+k*gap-gap*.3]:
         if any(u-half<x<u+half and abs(Y-v)<3 for u,v in got) or ink[int(Y-5):int(Y+6),a:b].any(0).mean()<.8: continue
         rest[int(Y-4):int(Y+5),a-6:int(x)]=0; lines.append(f'M{a*S:.2f} {(Y-2)*S:.2f}H{b*S:.2f}V{(Y+3)*S:.2f}H{a*S:.2f}Z'); view[int(Y-2):int(Y+3),a:b]=1; print(f'  ledger line of a grace note {x:.0f},{Y:.0f}')
+HW=2.5 if ONE else 3.5      # half the width of a stem
 # a stem runs on through its chord as far as the last head: straight, where the page is black all the way
 def to_last_head():
     before=np.load(work('before.npy'))>0; n=0
@@ -391,7 +466,7 @@ def to_last_head():
             a,b=(old-4,end) if up else (end,old+4); v['u' if up else 't']=float(end); n+=1; w=rest[int(a):int(b)+1,int(x-22):int(x+23)]
             for r in w:                                          # its crumbs; what crosses it stays
                 e=np.flatnonzero(np.diff(np.r_[0,r,0])); [r.__setitem__(slice(i,j),0) for i,j in zip(e[::2],e[1::2]) if i>8 and j<len(r)-8]
-            lines.append(f'M{(x-3.5)*S:.2f} {a*S:.2f}H{(x+3.5)*S:.2f}V{b*S:.2f}H{(x-3.5)*S:.2f}Z'); view[int(a):int(b),int(x-3):int(x+4)]=1
+            lines.append(f'M{(x-HW)*S:.2f} {a*S:.2f}H{(x+HW)*S:.2f}V{b*S:.2f}H{(x-HW)*S:.2f}Z'); view[int(a):int(b),int(x-3):int(x+4)]=1
     if n: print(' ',n,'stems drawn on to the last head of their chord')
 if PAGE['vectorize'].get('unstick'): to_last_head()
 for x0,y0,x1,y1 in PAGE['vectorize'].get('wipe',[]): rest[y0:y1,x0:x1]=0      # traced scraps where the paper bends: heads, lines and stems there are drawn anyway
@@ -422,13 +497,106 @@ dots=[i for ps in P['staff'] for i in ps if i['name']=='dot']
 photo=cv2.imread(work('gray.png'),0); paper=np.percentile(photo,80)
 arcs=slurs.fit(rest,ink,geo,heads,graces,[(x-half,x+half,Y) for x,Y in got],[(i['sys'],i['cx'],i['cy']) for ps in P['staff'] for i in ps if i['name'] in('S','H','P')]+[(q,x,y) for q,n,x,y in letters if n in('S','H','P')])
 for v,x,y,m,thin in arcs:
+    if ONE and v[2]-v[0]<gap*2.4:
+        u,b=slurs.control(v); c=(slurs.B.T@np.array(u)); c=c[len(c)//2]
+        if any(abs(c[0]-X)<gap*(.6 if v[2]-v[0]<gap*2 else .3) and abs(c[1]-Y)<gap*1.1 for _,X,Y in heads): rest[y:y+m.shape[0],x:x+m.shape[1]]&=1-(m&thin); print(f'  only the rim of a head, no slur {v[0]:.0f}-{v[2]:.0f}, y {v[1]:.0f}'); continue
     u,b=slurs.control(v); f=lambda p:f'{p[0]*S:.2f} {p[1]*S:.2f}'
-    arc.append(f'M{f(u[0])}C{f(u[1])} {f(u[2])} {f(u[3])}L{f(b[3])}C{f(b[2])} {f(b[1])} {f(b[0])}Z')
+    if ONE and np.sum((A_:=np.vstack([u,b[::-1]]))[:,0]*np.roll(A_[:,1],-1)-A_[:,1]*np.roll(A_[:,0],-1))<0: u,b=b,u      # turned the same way as every other line: strokes that turn against each other are white where they cross
+    (lines if ONE else arc).append(f'M{f(u[0])}C{f(u[1])} {f(u[2])} {f(u[3])}L{f(b[3])}C{f(b[2])} {f(b[1])} {f(b[0])}Z')
     w=rest[y:y+m.shape[0],x:x+m.shape[1]]; kept=stuck_on(v,x,y,w&m&thin) if m is not thin else 0; w[:]&=1-(m&thin); w|=kept      # m is thin: a box to wipe, not a traced slur
     if dots and PAGE['vectorize'].get('unstick'):
         for cx,cy in dots_on(v,x,y,m&thin): sym.append(place(looks_of['dot'],cx,cy)); count+=1; print(f'  dot on a slur {cx:.0f},{cy:.0f}')
     P=np.vstack([slurs.B.T@np.array(u),(slurs.B.T@np.array(b))[::-1]]); cv2.fillPoly(view,[np.round(P).astype(np.int32)],1)
 print(' ',len(arcs),'slurs redrawn')
+def ledger_scraps():
+    """staff only: what is left of a printed ledger line above or below the drawn one"""
+    for x,Y in got:
+        a,b,c,e=int(Y-gap*.45),int(Y+gap*.45),int(x-half-10),int(x+half+11); w=rest[a:b,c:e]; tall=cv2.morphologyEx(rest[a-20:b+20,c:e],cv2.MORPH_OPEN,np.ones((int(gap*.5),1),np.uint8))[20:-20]; w&=tall
+def own_stem():
+    """staff only: a head without a stem. The photo may show one that leans too much to have been found: a thin dark line from its side, drawn straight"""
+    n=0
+    for q,X,Y in heads:
+        if any(abs(v['x']-X)<gap and v['t']-gap*1.3<Y<v['u']+gap*1.3 for v in sysm[q]['stems']): continue
+        best=None
+        for up in(1,-1):
+            for x0 in range(int(X+up*gap*.4),int(X+up*gap*.8),up):
+                for lean in np.arange(-.05,.051,.01):
+                    k=np.arange(int(gap*.3),int(gap*7)); yy=(Y-up*k).astype(int); xx=(x0+lean*k).astype(int); ok=(yy>4)&(yy<len(DARK)-4)&(xx>20)&(xx<DARK.shape[1]-20); yy,xx=yy[ok],xx[ok]; on=np.max([DARK[yy,xx+d] for d in(-1,0,1)],0); miss=np.flatnonzero(np.convolve(1-on,np.ones(6),'valid')>4); L=miss[0] if len(miss) else len(on)
+                    if L<gap*1.6 or not np.mean((DARK[yy[:L],xx[:L]-10]|DARK[yy[:L],xx[:L]+10])==0)>.6: continue
+                    c=on[:L].sum()-abs(lean)*40
+                    if best is None or c>best[0]: best=(c,up,x0,lean,L)
+        if best is None: continue
+        _,up,x0,lean,L=best; L+=int(gap*.3); far=[up*(Y-float(np.interp(x0+lean*L,[b['a'],b['e']],[b['ya'],b['ye']]))) for b in sysm[q]['beams'] if b['a']-14<x0+lean*L<b['e']+14]; L=min([d for d in far if -gap*.5<d-L<gap*2.5],default=L); a=(x0,Y-up*4); b=(x0+lean*L,Y-up*L); a,b=(b,a) if up>0 else (a,b); m=np.zeros_like(rest); cv2.line(m,*[tuple(int(round(float(v))) for v in p) for p in(a,b)],1,17); rest[:]&=1-m; cv2.line(view,*[tuple(int(round(float(v))) for v in p) for p in(a,b)],1,7); n+=1
+        lines.append(f'M{(a[0]-HW)*S:.2f} {a[1]*S:.2f}L{(a[0]+HW)*S:.2f} {a[1]*S:.2f}L{(b[0]+HW)*S:.2f} {b[1]*S:.2f}L{(b[0]-HW)*S:.2f} {b[1]*S:.2f}Z'); print(f'  stem from the photo, system {q+1}: {X:.0f},{Y:.0f} to {b[0]:.0f},{b[1]:.0f}')
+def beyond_stems():
+    """staff only: a dot that stands just above a stem was taken for a part of it. The photo shows white between them"""
+    before=np.load(work('before.npy'))>0
+    for q,s in enumerate(sysm):
+        for v in s['stems']:
+            x=int(v['x']); t0=int(v['t']); d=~DARK[t0:t0+int(gap*.8),x-1:x+2].any(1); e=np.flatnonzero(np.diff(np.r_[0,d,0])); cut=[b for a,b in zip(e[::2],e[1::2]) if b-a>4 and a>4]
+            if not cut or min(abs(l-t0-k) for l in s['lines'][:5] for k in cut)<9: continue
+            k=t0+int(cut[-1]); undrawn.append((v['x'],v['t'],v['u'])); rest[t0-6:k-1,x-14:x+15]|=np.uint8(DARK[t0-6:k-1,x-14:x+15]); v['t']=float(k); lines.append(f"M{(v['x']-HW)*S:.2f} {k*S:.2f}H{(v['x']+HW)*S:.2f}V{v['u']*S:.2f}H{(v['x']-HW)*S:.2f}Z"); MARKS.append((x,t0,k)); print(f'  a mark above a stem, not a part of it: system {q+1}, x {x}, {t0}-{k}')
+MARKS=[]
+def to_beam():
+    """staff only: a stem that leans was found only in part. Where the photo goes on dark up to the beam, it is drawn on straight"""
+    n=0
+    for q,s in enumerate(sysm):
+        for v in s['stems']:
+            x=v['x']
+            for b in s['beams']:
+                if not b['a']-12<x<b['e']+12: continue
+                y=float(np.interp(x,[b['a'],b['e']],[b['ya'],b['ye']])); up=y<v['t']; end=v['t'] if up else v['u']; d=abs(end-y)-b['t']/2
+                if not (up or y>v['u']) or not 6<d<gap*4: continue
+                k=np.linspace(0,1,int(d)); yy=np.int32(end+(y-end)*k*d/(d+b['t']/2)); X=[(np.max([DARK[yy,np.int32(x+e*k)+c] for c in(-1,0,1)],0).mean()-abs(e)*.002,e) for e in range(-12,13)]; on,e=max(X)
+                if on<.85: continue
+                m=np.zeros_like(rest); p,z=(x,end),(x+e,y); p,z=(z,p) if up else (p,z); cv2.line(m,*[tuple(int(round(float(c))) for c in c_) for c_ in(p,z)],1,19); rest[:]&=1-m; n+=1
+                lines.append(f'M{(p[0]-HW)*S:.2f} {p[1]*S:.2f}L{(p[0]+HW)*S:.2f} {p[1]*S:.2f}L{(z[0]+HW)*S:.2f} {z[1]*S:.2f}L{(z[0]-HW)*S:.2f} {z[1]*S:.2f}Z'); cv2.line(view,*[tuple(int(round(float(c))) for c in c_) for c_ in(p,z)],1,7); v['t' if up else 'u']=y; break
+    print(' ',n,'stems drawn on to their beam')
+def to_head():
+    """staff only: a stem that hangs from a beam and was found only in part: where the photo goes on dark to a head, it is drawn on straight to the farthest one"""
+    n=0
+    for q,s in enumerate(sysm):
+        for v in s['stems']:
+            x=v['x']; b=[b for b in s['beams'] if b['a']-12<x<b['e']+12]; near=lambda y:any(abs(np.interp(x,[c['a'],c['e']],[c['ya'],c['ye']])-y)<c['t'] for c in b)
+            up=near(v['t'])
+            if not b or up==near(v['u']): continue
+            end=v['u'] if up else v['t']
+            if any(h[0]==q and abs(h[1]-x)<gap and abs(h[2]-end)<gap*.7 for h in heads): continue
+            best=None
+            for g,X,Y in [h[:3] for h in heads]:
+                d=(Y-end) if up else (end-Y); side=X+(gap*.58 if up else -gap*.58)
+                if g!=q or not 8<d<gap*5 or abs(side-x)>gap*.45: continue
+                k=np.linspace(0,1,int(d)); yy=np.int32(end+(Y-end)*k); on,e=max((np.max([DARK[yy,np.int32(x+e*k)+c] for c in(-1,0,1)],0).mean()-abs(e)*.002,e) for e in range(-16,17))
+                if on>.85 and (best is None or d>best[0]): best=(d,e,Y)
+            if best is None: continue
+            _,e,Y=best; Y+=-4 if up else 4; p,z=((x,end),(x+e,Y)) if up else ((x+e,Y),(x,end)); m=np.zeros_like(rest); I=[tuple(int(round(float(c))) for c in o) for o in(p,z)]; cv2.line(m,*I,1,19); rest[:]&=1-m; cv2.line(view,*I,1,7); n+=1
+            lines.append(f'M{(p[0]-HW)*S:.2f} {p[1]*S:.2f}L{(p[0]+HW)*S:.2f} {p[1]*S:.2f}L{(z[0]+HW)*S:.2f} {z[1]*S:.2f}L{(z[0]-HW)*S:.2f} {z[1]*S:.2f}Z'); v['u' if up else 't']=float(Y)
+    print(' ',n,'stems drawn on to their head')
+def beside_stems():
+    """staff only: the ink of a stem is a little wider than the line drawn for it. What crosses or leaves it is wider still and stays"""
+    def narrow(y,x):
+        row=np.pad(rest[y,x-22:x+23],1).astype(int); e=np.flatnonzero(np.diff(row)); mid=[(a,b) for a,b in zip(e[::2],e[1::2]) if b>9 and a<36]; return [(a,b) for a,b in mid if a>=9 and b<=36],len(mid)>0
+    for s in sysm:
+        for v in s['stems']:
+            x=int(round(v['x'])); t,u=int(v['t']),int(v['u']); wide=lambda a,b:any(on and not n for n,on in(narrow(y,x) for y in range(a,b))); k=int(gap*1.3); beam=lambda e:any(c['a']-12<v['x']<c['e']+12 and abs(np.interp(v['x'],[c['a'],c['e']],[c['ya'],c['ye']])-e)<c['t'] for c in s['beams']); a,b=t+(k if wide(t,t+k) and not beam(t) else 0),u-(k if wide(u-k,u) and not beam(u) else 0)      # a flag there tapers off along the stem
+            for y in range(a,b+1):
+                for l,r in narrow(y,x)[0]: rest[y,x-22+l:x-22+r]=0
+            for y0,step in((t-1,-1),(u+1,1)):                        # and what goes on from its end
+                y=y0
+                while 9<y<len(rest)-9 and narrow(y,x)[0] and not any(abs(x-X)<20 and a-9<y<b for X,a,b in MARKS): y+=step
+                if 3<abs(y-y0)<gap*.8 and not narrow(y,x)[1]:                    # into something wider: a figure that stands on the stem
+                    p,z=sorted((y0,y)); rest[p-1:z+2,x-13:x+14]=0; lines.append(f'M{(x-HW)*S:.2f} {(p-2)*S:.2f}H{(x+HW)*S:.2f}V{(z+2)*S:.2f}H{(x-HW)*S:.2f}Z')
+def beside_beams():
+    """staff only: slivers along the edge of a drawn beam"""
+    c,l,st,_=cv2.connectedComponentsWithStats(rest)
+    for i in range(1,c):
+        x,y,w,h,_=st[i]
+        for s in sysm:
+            for b in s['beams']:
+                if not(b['a']-16<x and x+w<b['e']+16 and min(b['ya'],b['ye'])-60<y and y+h<max(b['ya'],b['ye'])+60): continue
+                Y,X=np.nonzero(l[y:y+h,x:x+w]==i)
+                if (abs(Y+y-np.interp(X+x,[b['a'],b['e']],[b['ya'],b['ye']]))<b['t']/2+12).all(): rest[l==i]=0
+if ONE: ledger_scraps(); beyond_stems(); to_beam(); to_head(); own_stem()
 # flags: hang from the end of a stem; all prints of a kind (up ones mirrored) help each other
 found={}
 for q,s in enumerate(sysm):
@@ -473,7 +641,7 @@ right=max(b for s in sysm for b in s['bars'])      # a short last row ends earli
 for i in range(1,n_):
     x,y,w,h,a=st[i]
     if w<18 and h>w and any(abs(x+w/2-u)<12 and t-9<y and y+h<b+9 for u,t,b in stems): lut[i]=0; continue      # leftover of a stem
-    if ONE and max(w,h)<gap*.45 and any(abs(x+w/2-u)<16 and t-9<y and y+h<b+9 for u,t,b in stems): lut[i]=0; continue      # the same where a staff line crossed it
+    if ONE and max(w,h)<gap*.45 and min(abs(y+h/2-e) for s in sysm for e in s['lines'][:5])<gap*.35 and any(abs(x+w/2-u)<16 and t-9<y and y+h<b+9 for u,t,b in stems): lut[i]=0; continue      # the same where a staff line crossed it
     if ONE and w<gap*1.1 and h<gap*.3 and any(abs(x+w/2-X)<gap*.4 and abs(y+h/2-Y)<gap*.9 for _,X,Y in heads): lut[i]=0; continue      # rim of a head above ledger lines that are not spaced like the staff
     # the piece of stem between two heads of a chord (its head lies on it or beyond it; the leg of a P or H starts after the head): join it to its stem as one straight line
     near=[(u,t,b) for u,t,b in stems if w<28 and h>w and abs(x+w/2-u)<12 and (0<=y-b<gap*1.2 and any(abs(X-u)<gap*.9 and Y-b>gap*.6 and y-gap*.2<Y<y+h+gap*1.3 for _,X,Y in heads) or 0<=t-y-h<gap*1.2 and any(abs(X-u)<gap*.9 and t-Y>gap*.6 and y-gap*1.3<Y<y+h+gap*.2 for _,X,Y in heads))]
@@ -491,6 +659,71 @@ for i in range(1,n_):
     if a<450 and h<18 and any(abs(y+h/2-e)<9 for s in sysm for e in s['lines'][:5]): lut[i]=0; continue      # a scrap of staff line
     if st[i,4]<150:
         y,x=np.argwhere(l[st[i,1]:st[i,1]+st[i,3],st[i,0]:st[i,0]+st[i,2]]==i)[0]; lut[i]=s0[l0[y+st[i,1],x+st[i,0]],4]==st[i,4]   # keep only if it was a separate mark before
-rest=lut[l]; d=trace_all(rest)
-json.dump(dict(d=d+''.join(arc),shapes=shapes,places=sym,lines=''.join(lines)),open(work('restamp.json'),'w'))
+rest=lut[l]
+def from_photo():
+    """staff only: signs that crowd each other run together in the ink. Where that happened, on the lines and in the circles, what is left is traced from the photo itself, whose strokes are finer"""
+    g=cv2.imread(work('gray.png'),0); f=np.uint8(g<np.percentile(g,80)*.62); on=np.zeros(len(f),bool); drawn=cv2.dilate(view,np.ones((7,7),np.uint8)); holes=lambda m:cv2.connectedComponents(1-np.pad(m,1),connectivity=4)[0]
+    for s in sysm:
+        for e in s['lines'][:5]:
+            y=int(e); on[y-3:y+4]=True; w=f[y-9:y+10]; bare=~(w[:3].any(0)|w[-3:].any(0)); w[:,bare]=0      # nothing but the line here
+    f&=1-drawn; n,l,st,_=cv2.connectedComponentsWithStats(rest); k=0
+    for i in range(1,n):
+        x,y,w,h,a=st[i]; b=(slice(y,y+h),slice(x,x+w)); m=np.uint8(l[b]==i); z=m&f[b]
+        if z.sum()<a*.45 or not((m.any(1)&on[y:y+h]).any() or holes(z)>holes(m) or any(np.hypot(x+w/2-u,y+h/2-v)<R for u,v,R in RINGS)): continue
+        c,q,t,_=cv2.connectedComponentsWithStats(z); z[np.isin(q,[j for j in range(1,c) if t[j,4]<60])]=0; rest[b][m>0]=z[m>0]; k+=1
+    print(' ',k,'pieces traced from the photo')
+if ONE: from_photo()
+def rims():
+    """staff only: thin scraps that follow the outline of a drawn head. What goes on from there, a flag or a sign, stays"""
+    n=0; full=cv2.morphologyEx(np.pad(np.uint8(head[0]>.5),30),cv2.MORPH_CLOSE,np.ones((25,25),np.uint8)); near=cv2.dilate(full,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(27,27)))
+    for q,x,y in heads:
+        a,b=int(round(y-full.shape[0]/2)),int(round(x-full.shape[1]/2)); w=rest[max(0,a-60):a+full.shape[0]+60,max(0,b-60):b+full.shape[1]+60]
+        if a<60 or b<60 or w.shape!=(full.shape[0]+120,full.shape[1]+120): continue
+        z=w.copy(); r=np.pad(near,60); out=z&(1-r); c,l,s,_=cv2.connectedComponentsWithStats(out); far=np.isin(l,[i for i in range(1,c) if s[i,4]>60]).astype(np.uint8)
+        gone=z&r&(1-cv2.dilate(far,np.ones((13,13),np.uint8))); n+=int(gone.sum()>20); w&=1-gone; w&=1-np.pad(cv2.erode(full,np.ones((5,5),np.uint8)),60)
+    print(' ',n,'heads cleared of scraps')
+if ONE and head: beside_stems(); beside_beams(); rims()
+def slants():
+    """staff only: a slide is a straight slanting line. Staff lines and signs cut it to pieces in the ink; the photo shows it whole"""
+    n,l,st,c=cv2.connectedComponentsWithStats(rest); done=0; on_line=np.zeros(len(rest),bool); H,W=rest.shape; angles=[d for d in range(-42,43) if abs(d)>9]
+    for s in sysm:
+        for e in s['lines'][:5]: on_line[int(e)-6:int(e)+7]=True
+    for i in range(1,n):
+        x,y,w,h,a=st[i]
+        if not(20<w<gap*4 and h<gap*2.2) or rest[y:y+h,x:x+w][l[y:y+h,x:x+w]==i].mean()<.6: continue
+        ys,xs=np.nonzero(l[y:y+h,x:x+w]==i); best=None; X=x+xs.mean(); Y=y+ys.mean(); k=np.arange(-int(gap*4),int(gap*4)+1)
+        if X<gap*5 or X>W-gap*5 or Y<gap*5 or Y>H-gap*5: continue
+        for d in angles:
+            cs,sn=np.cos(np.radians(d)),np.sin(np.radians(d))
+            for o in range(-6,7,2):
+                px,py=X-sn*o+k*cs,Y+cs*o+k*sn; at=lambda t:(np.int32(py+t*cs),np.int32(px-t*sn)); q=DARK[at(0)]>0; side=(DARK[at(-11)]>0)|(DARK[at(11)]>0); free=~on_line[at(0)[0]]&~on_line[at(-11)[0]]&~on_line[at(11)[0]]; z=len(k)//2
+                bad=~q|(free&side); e1=z; e0=z                               # from the middle out, while the photo stays a thin line
+                run=np.convolve(bad,np.ones(5),'same')>=4; r=np.flatnonzero(run[z:]); e1=z+(r[0]-2 if len(r) else len(k)-z-1); r=np.flatnonzero(run[:z+1][::-1]); e0=z-(r[0]-2 if len(r) else z)
+                if e1-e0<gap*.85 or e1-e0>gap*3.6: continue
+                g=slice(e0,e1+1)
+                if q[g].mean()<.93 or free[g].sum()<gap*.35 or side[g][free[g]].mean()>.12: continue
+                v=e1-e0-abs(o)
+                if best is None or v>best[0]: best=(v,px[e0],py[e0],px[e1],py[e1],d)
+        if best is None: continue
+        _,x0,y0,x1,y1,d=best; dist=np.abs((xs+x-x0)*np.sin(np.radians(d))-(ys+y-y0)*np.cos(np.radians(d)))
+        if (dist<13).mean()<.8: continue                                    # only a part of something else
+        t=np.arange(4,np.hypot(x1-x0,y1-y0)-4); cs,sn=np.cos(np.radians(d)),np.sin(np.radians(d)); o=np.arange(-14,15)[:,None]; py,px=np.int32(y0+t*sn+o*cs),np.int32(x0+t*cs-o*sn); z=DARK[py,px]>0; ok=~on_line[py].any(0)&z.any(0)&~z[0]&~z[-1]
+        if ok.sum()<gap*.35: continue
+        mid=(z*o).sum(0)[ok]/z.sum(0)[ok]; tilt,off=np.polyfit(t[ok],mid,1); bow=abs(np.polyfit(t[ok]-t.mean(),mid,2)[0])*(len(t)/2)**2
+        if abs(tilt)>.09 or bow>2.2 or np.std(mid-tilt*t[ok]-off)>1.3 or np.median(z.sum(0)[ok])>14: continue      # a flat dash, a slur, a beam
+        L=len(t)+8; x0,y0,x1,y1=x0-sn*(off-4*tilt),y0+cs*(off-4*tilt),x1-sn*(off+L*tilt),y1+cs*(off+L*tilt); d=np.degrees(np.arctan2(y1-y0,x1-x0))
+        I=[tuple(int(round(float(v))) for v in t) for t in((x0,y0),(x1,y1))]; m=np.zeros_like(rest); cv2.line(m,*I,1,27); rest[:]&=1-m; b=(slice(y,y+h),slice(x,x+w)); c_,l_,s_,_=cv2.connectedComponentsWithStats(np.uint8((l[b]==i)&(rest[b]>0))); rest[b][np.isin(l_,[j for j in range(1,c_) if s_[j,4]<200])]=0; cv2.line(view,*I,1,7); done+=1
+        u,v=np.sin(np.radians(d))*3.5,np.cos(np.radians(d))*3.5; lines.append('M'+'L'.join(f'{a*S:.2f} {b*S:.2f}' for a,b in((x0+u,y0-v),(x1+u,y1-v),(x1-u,y1+v),(x0-u,y0+v)))+'Z'); print(f'  slide {x0:.0f},{y0:.0f} to {x1:.0f},{y1:.0f}')
+def dashes():
+    """staff only: a dash too pale for the ink, or taken for a scrap, comes back when others stand in a row with it"""
+    n,l,st,c=cv2.connectedComponentsWithStats(np.uint8(DARK>0)); D=[i for i in range(1,n) if 7<st[i,2]<34 and 3<st[i,3]<15 and st[i,2]>st[i,3] and st[i,4]>24]; C=c[D]; k=0; seen=cv2.dilate(view|rest,np.ones((5,5),np.uint8))
+    for i in D:
+        x,y,w,h,a=st[i]; b=(slice(y,y+h),slice(x,x+w)); m=l[b]==i
+        if seen[b][m].any(): continue
+        near=(abs(C[:,1]-c[i,1])<8)&(abs(C[:,0]-c[i,0])<gap*2.2)&(abs(C[:,0]-c[i,0])>5)
+        if near.sum()>=3: rest[b][m]=1; k+=1; print(f'  dash {x},{y}')
+    print(' ',k,'dashes from the photo')
+if ONE: slants(); dashes()
+d=trace_all(rest)
+json.dump(dict(d=d+''.join(arc),shapes=shapes,places=sym,lines=''.join(lines),**({'undrawn':[[x*S,t*S,u*S] for x,t,u in undrawn]} if undrawn else {})),open(work('restamp.json'),'w'))
 view|=rest; cv2.imwrite(work('restamp.png'),255-view*255); print(count,'symbols placed,',len(lines),'ledger lines straightened')

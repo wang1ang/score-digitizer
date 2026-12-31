@@ -135,12 +135,13 @@ def correct(d,fix,O,midi):
     if d['t']==[0,1,2,3,4,5] and d['len']==6: del d['t'],d['len']
     return d
 
-def play(later,ink,geo,P,O,warn,midi):
+def play(later,ink,geo,P,O,warn,midi,signs,small):
     gap=(geo['systems'][0]['lines'][4]-geo['systems'][0]['lines'][0])/4; px=geo['px']; B,R=hands.signs(ink,geo,drawing()); looks={}
     for p in P['staff']:
         n=p[0]['name'] or ''
         if n[:1]=='f' and n[1:].isdigit() and len(p)>looks.get(n[1:],(0,))[0]: m=symbols.mean(p)>.5; looks[n[1:]]=(len(p),m[np.ix_(m.any(1),m.any(0))])
     F=hands.fingers(ink,{k:m for k,(_,m) in looks.items()},geo,[(r['x'],r['y'],r['r']) for r in R]+[(b['x']+gap*1.4,b['y'],gap*1.6) for b in B])
+    json.dump(dict(rings=R,fingers=F,accidentals=signs,graces=small),open(work('read.json'),'w'),default=float)      # restamp.py draws what stands here
     cols=[]; where=[]
     for n,l in enumerate(later):
         for k,c in enumerate(l['slots']):

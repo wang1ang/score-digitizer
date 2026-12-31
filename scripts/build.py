@@ -4,7 +4,12 @@ import midi
 from compact import bands,short
 from page import PAGE,BARS,NOTE,above,NAME,OUT,ROOT,DIST,work,copy_player
 T0=PAGE['title']
-G=json.load(open(work('path.json'))); R=json.load(open(work('restamp.json'))); SY='<defs>'+''.join(f'<path id="s{i}" d="{d}"/>' for i,d in enumerate(R['shapes']))+'</defs>'+''.join(f'<use href="#s{i}" x="{x}" y="{y}"/>' for i,x,y in R['places'])
+def undraw(d,which):
+    """leave out the straight lines that restamp.py found to be no stems: [x, top, bottom]"""
+    if not which: return d
+    at=lambda p:[float(v) for v in re.findall(r'-?[\d.]+',p)[:4]]
+    return ''.join(p+'Z' for p in d.split('Z') if p and not any(abs((v[0]+v[2])/2-x)<.8 and v[2]-v[0]<3 and t-6<v[1] and v[3]<u+6 for v in[at(p)] for x,t,u in which))
+G=json.load(open(work('path.json'))); R=json.load(open(work('restamp.json'))); G['lines']=undraw(G['lines'],R.get('undrawn',[])); SY='<defs>'+''.join(f'<path id="s{i}" d="{d}"/>' for i,d in enumerate(R['shapes']))+'</defs>'+''.join(f'<use href="#s{i}" x="{x}" y="{y}"/>' for i,x,y in R['places'])
 # string.fret, g=grace, l=slurred (H/P/SL), n r t=harmonics, x=muted, d=knock: d7.0 on the body, d7.1 nails on the strings, d7.2 little finger on the top, d7.3 palm on the body with a nail, d7.4 the muted strings of this moment are frailed
 FOUND=json.load(open(work('bars.json')))['bars']; BARS=BARS or FOUND     # hand-checked notes win over recognized ones
 def tremolo(m):

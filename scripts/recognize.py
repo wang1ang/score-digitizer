@@ -233,7 +233,7 @@ for q,s in enumerate(geo['systems']):
         if g: d['grace_offset']=round(float(np.mean([min((x for c in tx for x in c if x>e[3]))-e[3] for e in g]))/px)
         signs+=[[n,k,round(float(i['cx']/px))+12] for k in('S','H','P','up','down','arpeggio') for i in by(k) if a<i['cx']<b and not(k=='S' and word(i))]
         bars.append(d); start+=size
-if later: bars=staff.play(later,ink,geo,P,O,warn,midi)
+if later: bars=staff.play(later,ink,geo,P,O,warn,midi,ACC,SMALL)
 json.dump(signs,open(work("signs.json"),"w"))      # printed playing signs [bar, name, x], for signs.py
 json.dump(dict(bars=bars,check=note,hidden_heads=hidden),open(work('bars.json'),'w'),ensure_ascii=False,indent=1)
 print(len(bars),'bars,',sum(len(s.split()) for b in bars for s in b['tab']),'notes,',len(note),'things to check')

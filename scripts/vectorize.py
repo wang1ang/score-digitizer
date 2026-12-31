@@ -559,7 +559,7 @@ if __name__=='__main__':
         if not ONE: rect(xL-HW,L[0]-2,xL+HW,L[10]+3); nbar+=1
     print('straight: stems',nst,'beams',nbm,'bar lines',nbar)
     # beams that are left: those under the TAB, and those whose stems were not found. Long, thick and even all along, so a line whatever it hangs on
-    n_,l_,s_,_=cv2.connectedComponentsWithStats(cv2.morphologyEx(ink,cv2.MORPH_OPEN,np.ones((9,60),np.uint8))); late=0
+    n_,l_,s_,_=cv2.connectedComponentsWithStats(cv2.morphologyEx(ink,cv2.MORPH_OPEN,np.ones((9,60),np.uint8))); late=0; LATE=[]
     for i in range(1,n_):
         x,y,w,h,_a=s_[i]
         if w<140 or h>60+w*.3: continue
@@ -583,7 +583,7 @@ if __name__=='__main__':
             if t_<T_+10: ink[int(a_):int(e_)+1,int(X_)]=0
             else: ink[int(c_-T_/2+2):int(c_+T_/2-1),int(X_)]=0      # a stem goes on from here: it stays joined
         q_=lambda X_,o:(X_,np.polyval(g_,X_)+o)
-        POLY.append([q_(x,-T_/2),q_(x+w,-T_/2),q_(x+w,T_/2),q_(x,T_/2)]); late+=1; BEAMS.append(POLY[-1])
+        POLY.append([q_(x,-T_/2),q_(x+w,-T_/2),q_(x+w,T_/2),q_(x,T_/2)]); late+=1; BEAMS.append(POLY[-1]); LATE.append((x,x+w,np.polyval(g_,x),np.polyval(g_,x+w),T_))
     print('straight: beams without stems',late)
     # a lump left between two beams that lie close together
     B_=np.zeros_like(ink); [cv2.fillPoly(B_,[np.round(np.array(P)).astype(np.int32)],1) for P in BEAMS]; B_=cv2.morphologyEx(B_,cv2.MORPH_CLOSE,np.ones((41,1),np.uint8))
@@ -626,7 +626,7 @@ if __name__=='__main__':
     # for recognize.py: symbols with every straight line lifted out, plus where those lines were (same pixel grid)
     cv2.imwrite(work('symbols.png'),255-c*255)
     cv2.imwrite(work('gray.png'),f[y0:y1,x0:x1])          # the photo itself on the same grid, staff lines and all
-    json.dump(dict(systems=GEOM,px=k,left=xL-x0),open(work('geometry.json'),'w'))
+    json.dump(dict(systems=GEOM,px=k,left=xL-x0,**({'late':[[float(a-x0),float(e-x0),float(ya-y0),float(ye-y0),float(t)] for a,e,ya,ye,t in LATE]} if ONE else {})),open(work('geometry.json'),'w'))
     lines=[]
     d=trace_all(c)
     for (a,e),(t_,u_) in BARS:
